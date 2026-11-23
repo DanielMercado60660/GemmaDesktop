@@ -189,7 +189,9 @@ func (m *TerminalManager) Read(id string, offset int64) (TerminalOutput, error) 
 	}
 	start := int(offset - s.base)
 	end := min(len(s.output), start+(64<<10))
-	if end > start && s.info.Running {
+	// After exit only the true end of output may deliver an incomplete rune; a
+	// page boundary inside buffered output still has the completing bytes.
+	if end > start && (s.info.Running || end < len(s.output)) {
 		last := end - 1
 		for last > start && !utf8.RuneStart(s.output[last]) {
 			last--

@@ -368,6 +368,11 @@ func (s *nativeStream) usage(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &u); err != nil {
 		return fmt.Errorf("decode native usage: %w", err)
 	}
+	// Reject before recording anything: a refused duplicate must not rewrite
+	// the counts of the receipt already accepted for this response.
+	if s.countsPresent {
+		return errors.New("duplicate native usage receipt")
+	}
 	if u.PromptTokens != nil && *u.PromptTokens >= 0 {
 		s.metrics.PromptEvalCount = *u.PromptTokens
 	}
@@ -376,9 +381,6 @@ func (s *nativeStream) usage(raw json.RawMessage) error {
 	}
 	if u.PromptTokens != nil && *u.PromptTokens < 0 || u.CompletionTokens != nil && *u.CompletionTokens < 0 {
 		return errors.New("negative native token count")
-	}
-	if s.countsPresent {
-		return errors.New("duplicate native usage receipt")
 	}
 	if u.PromptTokens != nil && u.CompletionTokens != nil {
 		s.metrics.PromptEvalCount, s.metrics.EvalCount = *u.PromptTokens, *u.CompletionTokens

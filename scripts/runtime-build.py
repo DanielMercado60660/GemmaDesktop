@@ -77,7 +77,9 @@ def wheel_lock(wheelhouse, lock_path):
     entries = []
     for wheel_path in sorted(wheelhouse.glob("*.whl")):
         with zipfile.ZipFile(wheel_path) as wheel:
-            metadata_names = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+            # Only the root-level dist-info describes the wheel itself; vendored
+            # packages may carry their own nested *.dist-info/METADATA.
+            metadata_names = [name for name in wheel.namelist() if name.count("/") == 1 and name.endswith(".dist-info/METADATA")]
             if len(metadata_names) != 1:
                 raise ValueError("Wheel metadata is ambiguous: " + wheel_path.name)
             metadata = wheel.read(metadata_names[0]).decode()

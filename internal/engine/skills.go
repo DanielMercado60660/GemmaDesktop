@@ -63,8 +63,14 @@ func loadSkills(paths []string) (*skillSource, error) {
 				return skillEntry{}, fmt.Errorf("skill packages exceed size/count limits")
 			}
 			for _, dir := range []string{"references", "assets", "scripts"} {
-				if _, err := root.Lstat(dir); os.IsNotExist(err) {
+				dirInfo, statErr := root.Lstat(dir)
+				if os.IsNotExist(statErr) {
 					continue
+				}
+				// WalkDir stats its starting point, so it would follow a linked
+				// resource directory and report the target's type instead.
+				if statErr == nil && dirInfo.Mode()&fs.ModeSymlink != 0 {
+					return skillEntry{}, fmt.Errorf("skill symlinks are not allowed: %s", dir)
 				}
 				err = fs.WalkDir(root.FS(), dir, func(name string, d fs.DirEntry, err error) error {
 					if err != nil {

@@ -409,7 +409,8 @@ export async function submitDraft(
   if (!sessionId) {
     const created = await api.createSession({
       workspaceId: submission.workspaceId,
-      title: submission.text.slice(0, 70),
+      // Cutting a surrogate pair leaves a lone half the host stores as U+FFFD.
+      title: submission.text.slice(0, 70).replace(/[\uD800-\uDBFF]$/, ""),
     });
     sessionId = created.id;
     if (!sessionId)

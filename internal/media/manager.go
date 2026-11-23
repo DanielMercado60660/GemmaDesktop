@@ -241,6 +241,14 @@ func (m *Manager) Import(workspaceID, path string) (StartResult, error) {
 		if e := os.MkdirAll(dir, 0700); e != nil {
 			return e
 		}
+		// A clip that never validates cannot be opened or indexed, so its
+		// private copy would otherwise stay on disk with no way to remove it.
+		imported := false
+		defer func() {
+			if !imported {
+				_ = os.RemoveAll(dir)
+			}
+		}()
 		temp := filepath.Join(dir, "source.partial")
 		f, e := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e != nil {
@@ -301,6 +309,7 @@ func (m *Manager) Import(workspaceID, path string) (StartResult, error) {
 		if e = m.saveClip(clip); e != nil {
 			return e
 		}
+		imported = true
 		return m.progress(j, "imported", 1, 1)
 	})
 }

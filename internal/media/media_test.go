@@ -392,3 +392,35 @@ func TestAdmissionRollbackPreservesReadyClipAndLeavesNoOrphans(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedImportRemovesUnusablePrivateCopy(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	if e := os.WriteFile(filepath.Join(workspace, "broken.mp4"), []byte(strings.Repeat("not a video ", 512)), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m := testManager(t, root, workspace, nil, nil)
+	start, e := m.Import("workspace", "broken.mp4")
+	if e != nil {
+		t.Fatal(e)
+	}
+	job := waitJob(t, m, start)
+	clip, e := getDocument[Clip](m.db, "clips", "workspace", start.ClipID)
+	if e != nil || job.Status != "failed" || clip.Status != "failed" || clip.SHA256 == "" || clip.DurationSeconds != 0 {
+		t.Fatalf("fixture must be copied and then rejected by the probe: job=%+v clip=%+v err=%v", job, clip, e)
+	}
+	// The clip never validated, so OpenMedia refuses it and nothing can read or
+	// delete the copy again; it must not stay behind in private storage.
+	if _, e = m.OpenMedia("workspace", start.ClipID, "original", ""); e == nil {
+		t.Fatal("unvalidated import was served")
+	}
+	dir := filepath.Join(m.root, "assets", start.ClipID)
+	if entries, e := os.ReadDir(dir); e == nil {
+		names := []string{}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("failed import leaked its private copy in %s: %v", dir, names)
+	} else if !errors.Is(e, os.ErrNotExist) {
+		t.Fatal(e)
+	}
+}

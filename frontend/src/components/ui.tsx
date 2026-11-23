@@ -219,7 +219,9 @@ export function IconLink({
 export function formatBytes(bytes?: number) {
   if (!bytes) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)));
+  let i = Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)));
+  // Just under a unit boundary the rounded figure reaches 1024; step up a unit.
+  if (i < 4 && Number((bytes / 1024 ** i).toFixed(i > 1 ? 1 : 0)) >= 1024) i++;
   return `${(bytes / 1024 ** i).toFixed(i > 1 ? 1 : 0)} ${units[i]}`;
 }
 export function friendlyStatus(s: string) {

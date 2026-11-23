@@ -48,7 +48,12 @@ func RunMedia(ctx context.Context, req MediaRequest) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if output == "/" || output == filepath.Dir(input) {
+	// The output is symlink-resolved, so compare it with the resolved input directory too.
+	inputDir, err := filepath.EvalSymlinks(filepath.Dir(input))
+	if err != nil {
+		return Result{}, err
+	}
+	if output == "/" || output == filepath.Dir(input) || output == inputDir {
 		return Result{}, errors.New("media outputs must be separate from the immutable input")
 	}
 	if req.Timeout <= 0 || req.Timeout > 2*time.Minute {

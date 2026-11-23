@@ -167,6 +167,12 @@ func (m *Manager) recoverJobs() error {
 			if e = m.saveClip(clip); e != nil {
 				return e
 			}
+			// A killed import never ran its deferred cleanup. Without a
+			// validated duration the clip cannot be opened or indexed, so
+			// its private copy would stay on disk with no way to remove it.
+			if j.Kind == "import" && clip.DurationSeconds <= 0 && safeID(clip.ID) {
+				_ = os.RemoveAll(filepath.Join(m.root, "assets", clip.ID))
+			}
 		}
 		if j.AnswerID != "" {
 			answer, e := getDocument[Answer](m.db, "answers", j.WorkspaceID, j.AnswerID)

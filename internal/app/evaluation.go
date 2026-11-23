@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gemmadesktop.local/app/internal/engine"
 	"gemmadesktop.local/app/internal/store"
@@ -165,7 +166,13 @@ func (c *Core) startEval(p Doc) (any, error) {
 							entry["error"] = e.Error()
 						}
 						if len(r.Content) > 32768 {
-							entry["content"] = r.Content[:32768]
+							// Cut on a character boundary: the JSON store rewrites a
+							// split multi-byte sequence to U+FFFD.
+							cut := 32768
+							for i := 1; i < utf8.UTFMax && !utf8.RuneStart(r.Content[cut]); i++ {
+								cut--
+							}
+							entry["content"] = r.Content[:cut]
 							entry["data"] = nil
 						}
 						traceMu.Lock()

@@ -300,6 +300,9 @@ func (r *Runtime) Run(ctx context.Context, d Definition, request engine.Request,
 	cp := checkpoint{TokenAccounting: inference.NewTokenAccounting(0, 0, 0), Version: 1, DefinitionHash: hash, Interrupts: map[string]string{}, Completed: map[string]any{}}
 	if len(request.Snapshot) > 0 {
 		cp.TokenAccounting = nil // Missing legacy checkpoint accounting stays unknown.
+		// A checkpoint without a hash must not inherit the current one and
+		// pass the changed-definition check below.
+		cp.DefinitionHash = ""
 		if err := json.Unmarshal(request.Snapshot, &cp); err != nil {
 			return result, fmt.Errorf("invalid workflow checkpoint: %w", err)
 		}

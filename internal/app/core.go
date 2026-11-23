@@ -491,6 +491,10 @@ func (c *Core) addWorkspace(p Doc) (any, error) {
 		return nil, errors.New("Workspace must be a folder")
 	}
 	home, _ := os.UserHomeDir()
+	// path was resolved above; resolve home too so a symlinked $HOME still matches.
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
 	if path == "/" || path == home || strings.Contains(path, "/.ssh") || strings.Contains(path, "/.aws") {
 		return nil, errors.New("Select a project folder, not a home, system, or credential directory")
 	}

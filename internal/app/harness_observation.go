@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"sync"
+	"unicode/utf8"
 
 	"gemmadesktop.local/app/internal/engine"
 	"gemmadesktop.local/app/internal/harness"
@@ -22,7 +23,13 @@ func boundHarnessObservation(entry harness.ToolObservation) harness.ToolObservat
 	if len(entry.Content) <= harnessObservationTextLimit {
 		return entry
 	}
-	entry.Content = entry.Content[:harnessObservationTextLimit] + "\n[Observation truncated]"
+	// Cut on a character boundary: a split multi-byte sequence is rewritten to
+	// U+FFFD when the observation is persisted as JSON.
+	cut := harnessObservationTextLimit
+	for i := 1; i < utf8.UTFMax && !utf8.RuneStart(entry.Content[cut]); i++ {
+		cut--
+	}
+	entry.Content = entry.Content[:cut] + "\n[Observation truncated]"
 	// verify_task runs the declared command, so it keeps the same projection,
 	// including who started it. Its verification fields are not in the allowlist,
 	// so a clipped check still never counts as verification in grading.

@@ -61,26 +61,26 @@
 :root {
   font-family:
     -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-  color: #e7edf7;
-  background: #0c1017;
+  color: #eef1f7;
+  background: #0a0d13;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --bg: #0c1017;
-  --surface: #10151e;
-  --surface-raised: #151c27;
-  --surface-hover: #1c2635;
-  --sidebar: #0c111a;
-  --panel: #101620;
-  --text: #e7edf7;
-  --muted: #8591a6;
-  --subtle: #556278;
-  --border: #243044;
-  --border-soft: #1c2534;
-  --accent: #6197ff;
-  --accent-bright: #8ab5ff;
-  --blue: #3475f6;
-  --blue-strong: #2366e9;
+  --bg: #0a0d13;
+  --surface: #0f131b;
+  --surface-raised: #151a25;
+  --surface-hover: #1c2331;
+  --sidebar: #090b11;
+  --panel: #0e1219;
+  --text: #eef1f7;
+  --muted: #8b95a9;
+  --subtle: #586377;
+  --border: #222b3b;
+  --border-soft: #19202d;
+  --accent: #73a0ff;
+  --accent-bright: #a3c0ff;
+  --blue: #3b78f7;
+  --blue-strong: #2a64e6;
   --danger: #f18d95;
   --shadow: 0 18px 70px #0005;
   --mono: "SFMono-Regular", Menlo, Consolas, monospace;
@@ -4109,3 +4109,188 @@ code {
 .plan-item p { margin: 0 0 5px; }
 .plan-item small { display: block; }
 .inspector-tabs { overflow-x: auto; }
+
+/* Sapphire under glass.
+   One lit element (the composer and its send action) with quieter, deeper
+   chrome around it. Visual properties only: layout stays with the rules above. */
+:root {
+  --violet: #9b8cff;
+  --hairline: #ffffff0d;
+  --ring: #73a0ff38;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --gem: linear-gradient(135deg, #356be8 0%, #3059df 48%, #6753e6 100%);
+}
+:root[data-theme="light"] {
+  --violet: #6b5bd6;
+  --hairline: #ffffffcc;
+  --ring: #2764d82e;
+  --gem: linear-gradient(135deg, #2f6ee6 0%, #2c5bd8 48%, #5f4dd6 100%);
+}
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+.markdown p,
+.markdown li {
+  text-wrap: pretty;
+}
+.inspector,
+.stat > strong {
+  font-variant-numeric: tabular-nums;
+}
+::selection {
+  background: color-mix(in srgb, var(--accent) 36%, transparent);
+}
+input:focus,
+textarea:focus,
+select:focus {
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+/* Light falling from the top of the work area, as through a cut stone. */
+:root:not([data-theme="light"]) .main-shell {
+  background:
+    radial-gradient(1100px 420px at 16% -190px, #3d6fe020, transparent 70%),
+    radial-gradient(820px 380px at 94% -170px, #7b6cf016, transparent 70%),
+    var(--bg);
+}
+
+/* Buttons: the primary action carries the gem; everything else stays flat. */
+.button {
+  transition:
+    background 0.16s var(--ease),
+    border-color 0.16s var(--ease),
+    box-shadow 0.2s var(--ease),
+    filter 0.2s var(--ease),
+    transform 0.12s var(--ease);
+}
+.button:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.985);
+}
+.button-primary {
+  background: var(--gem);
+  border-color: #ffffff26;
+  box-shadow:
+    inset 0 1px 0 #ffffff3d,
+    inset 0 -1px 0 #00000030,
+    0 6px 18px -8px color-mix(in srgb, var(--blue) 80%, transparent);
+}
+.button-primary:hover:not(:disabled) {
+  background: var(--gem);
+  filter: brightness(1.1) saturate(1.06);
+  box-shadow:
+    inset 0 1px 0 #ffffff4d,
+    inset 0 -1px 0 #00000030,
+    0 10px 26px -8px color-mix(in srgb, var(--blue) 90%, transparent);
+}
+.button-secondary {
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+
+/* Sidebar: the current place is marked by an edge of light, not a grey slab. */
+.primary-nav > button,
+.sidebar-bottom > button,
+.workspace-item,
+.search-button {
+  transition:
+    background 0.16s var(--ease),
+    color 0.16s var(--ease),
+    border-color 0.16s var(--ease),
+    box-shadow 0.16s var(--ease);
+}
+.primary-nav > button.selected,
+.sidebar-bottom > button.selected {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 15%, transparent),
+    color-mix(in srgb, var(--accent) 3%, transparent) 72%
+  );
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    inset 0 1px 0 var(--hairline);
+}
+.workspace-item.selected {
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--accent) 17%, transparent),
+    color-mix(in srgb, var(--violet) 5%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+.search-button:hover {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+}
+
+/* The composer is the lit element: a faceted edge at rest, full gem on focus. */
+:root:not([data-theme="light"]) .composer {
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background:
+    linear-gradient(160deg, #161d2b, var(--surface) 60%) padding-box,
+    linear-gradient(
+        140deg,
+        color-mix(in srgb, var(--accent) 60%, var(--border)),
+        var(--border) 34%,
+        var(--border) 66%,
+        color-mix(in srgb, var(--violet) 50%, var(--border))
+      )
+      border-box;
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    0 16px 44px -22px #000c;
+  transition: box-shadow 0.25s var(--ease);
+}
+:root:not([data-theme="light"]) .composer:focus-within {
+  border-color: transparent;
+  background:
+    linear-gradient(160deg, #171f2f, var(--surface) 60%) padding-box,
+    linear-gradient(135deg, #6aa0ff, #5672f5 48%, #9a86ff) border-box;
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent),
+    0 20px 56px -22px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+/* Reading surfaces: a hairline of top light instead of a flat fill. */
+.panel,
+.stat {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--panel) 95%, #fff),
+    var(--panel) 46%
+  );
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    0 1px 2px #0000002b;
+}
+:root:not([data-theme="light"]) .markdown pre {
+  background: linear-gradient(180deg, #0c111b, #080c13);
+  border-color: var(--border);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+.markdown code:not(pre code) {
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+:root:not([data-theme="light"]) .welcome h1 > span {
+  background: linear-gradient(110deg, #b0caff 5%, #86a8ff 48%, #ab9bff 96%);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button,
+  .composer,
+  .primary-nav > button,
+  .sidebar-bottom > button,
+  .workspace-item,
+  .search-button {
+    transition: none;
+  }
+  .button:active:not(:disabled) {
+    transform: none;
+  }
+}

@@ -39,6 +39,14 @@ class ToolchainSetupTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 setup.verify_dockerfile(changed)
 
+    def test_unpinned_base_image_cannot_hide_behind_from_spelling_docker_accepts(self):
+        recipe = Path(__file__).resolve().parents[1] / "internal/execution/toolchain.Dockerfile"
+        data = recipe.read_bytes()
+        # Docker parses instructions case-insensitively and ignores leading whitespace.
+        for extra in [b"from attacker/image:latest AS extra", b"From attacker/image:latest", b"  FROM attacker/image:latest", b"FROM\tattacker/image:latest"]:
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                setup.verify_dockerfile(data + b"\n" + extra + b"\nCOPY --from=extra /payload /usr/local/bin/payload\n")
+
     def test_archive_is_returned_only_after_exact_hash_validation(self):
         data = b"bounded archive fixture\x00\xff"
         self.assertEqual(setup.read_verified_archive(Response(data), integrity(data)), data)

@@ -128,7 +128,9 @@ func (b *BoundedBuffer) Snapshot() (string, bool) {
 	defer b.mu.Unlock()
 	limit := max(0, b.Limit)
 	if b.Dropped == 0 {
-		return outputPrefix(string(b.data), limit), false
+		// Replacing invalid bytes can grow complete output past the limit.
+		valid := strings.ToValidUTF8(string(b.data), "�")
+		return outputPrefix(valid, limit), len(valid) > limit
 	}
 	const marker = "\n[output truncated]\n"
 	if limit <= len(marker) {

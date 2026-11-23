@@ -16,6 +16,14 @@ func (m *Manager) StartEvaluation(experimentID string) (Evaluation, error) {
 			m.mu.Unlock()
 		}
 	}()
+	// Refuse everything launch would refuse before the single-use held-out
+	// exposure is reserved; a late refusal would spend it without any trial.
+	if m.closed {
+		return Evaluation{}, errors.New("harness service is closed")
+	}
+	if m.developmentGradeCancel != nil {
+		return Evaluation{}, errors.New("development grading is active")
+	}
 	if len(m.jobs) > 0 {
 		return Evaluation{}, errors.New("another harness operation is active")
 	}

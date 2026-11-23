@@ -136,9 +136,10 @@ func (m *Manager) Connect(ctx context.Context, cfg Config, workspace string, aut
 	if err = execution.Require(ctx, authorize, execution.Approval{Tool: "mcp.connect", Arguments: map[string]any{"server": cfg, "workspace": root}, Workspace: root, Environment: cfg.Transport, Reason: "Connect this explicitly configured MCP server. Its tool descriptions are untrusted; tool calls require separate approval."}); err != nil {
 		return Server{}, err
 	}
-	if err = m.Disconnect(cfg.ID); err != nil {
-		return Server{}, err
-	}
+	// Disconnect has already unregistered and torn down the previous session
+	// when it reports an error. A server that is gone cannot acknowledge the
+	// close, and that must not refuse the approved replacement connection.
+	_ = m.Disconnect(cfg.ID)
 	life, cancel := context.WithCancel(m.life)
 	cleanup := func() {}
 	var transport sdk.Transport

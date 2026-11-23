@@ -225,8 +225,13 @@ func redactExport(v any, appRoot string) {
 			}
 		}
 	case []any:
-		for _, value := range x {
-			redactExport(value, appRoot)
+		for i, value := range x {
+			// String elements have no key to recurse through; redact them in place.
+			if text, ok := value.(string); ok && appRoot != "" && filepath.IsAbs(appRoot) && appRoot != "/" {
+				x[i] = strings.ReplaceAll(text, appRoot, "[APP_DATA]")
+			} else {
+				redactExport(value, appRoot)
+			}
 		}
 	}
 }

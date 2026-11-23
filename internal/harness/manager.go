@@ -365,6 +365,11 @@ func (m *Manager) Cancel(id string) error {
 	}
 	var x Experiment
 	if e := m.get("experiment", id, &x); e == nil {
+		// A cancel that arrives after the terminal write, or that only targets
+		// development grading of a finished campaign, must not rewrite its outcome.
+		if x.Status == "completed" || x.Status == "cancelled" || x.Status == "failed" {
+			return nil
+		}
 		x.Status = "cancelled"
 		x.FinishedAt = m.now()
 		return m.put("experiment", x)
@@ -372,6 +377,9 @@ func (m *Manager) Cancel(id string) error {
 	var v Evaluation
 	if e := m.get("evaluation", id, &v); e != nil {
 		return e
+	}
+	if v.Status == "completed" {
+		return nil
 	}
 	v.Status = "cancelled"
 	return m.put("evaluation", v)

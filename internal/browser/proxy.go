@@ -69,6 +69,30 @@ func endpointPort(u *url.URL) string {
 	}
 	return "80"
 }
+
+// canonicalOrigin spells the default port out, so http://h:80 equals http://h
+// (Chrome drops a default port) while http://h:443 matches neither http://h
+// nor https://h. It returns "" for a host it will not compare: anything that
+// is not exactly host, host:port, [v6] or [v6]:port.
+func canonicalOrigin(scheme, hostport string) string {
+	u := &url.URL{Scheme: strings.ToLower(scheme), Host: hostport}
+	host, port := u.Hostname(), u.Port()
+	spelled := host
+	if strings.Contains(host, ":") {
+		spelled = "[" + host + "]"
+	}
+	if port != "" {
+		spelled += ":" + port
+	}
+	if host == "" || spelled != hostport {
+		return ""
+	}
+	return u.Scheme + "://" + net.JoinHostPort(host, endpointPort(u))
+}
+func sameOrigin(scheme, hostport string, approved *url.URL) bool {
+	origin := canonicalOrigin(scheme, hostport)
+	return origin != "" && strings.EqualFold(origin, canonicalOrigin(approved.Scheme, approved.Host))
+}
 func (p *originProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	u, tr, generation := p.origin, p.transport, p.generation
@@ -79,7 +103,7 @@ func (p *originProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodConnect {
 		host, port, err := net.SplitHostPort(r.Host)
-		if err != nil || u.Scheme != "https" || !strings.EqualFold(host, u.Hostname()) || port != endpointPort(u) {
+		if err != nil || !sameOrigin("https", r.Host, u) {
 			http.Error(w, "Origin is not approved", http.StatusForbidden)
 			return
 		}
@@ -134,7 +158,7 @@ func (p *originProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		<-done
 		return
 	}
-	if r.URL.Scheme != u.Scheme || !strings.EqualFold(r.URL.Host, u.Host) || !strings.EqualFold(r.Host, u.Host) || r.URL.User != nil {
+	if !sameOrigin(r.URL.Scheme, r.URL.Host, u) || !sameOrigin(r.URL.Scheme, r.Host, u) || r.URL.User != nil {
 		http.Error(w, "Origin is not approved", http.StatusForbidden)
 		return
 	}

@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -325,6 +326,30 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(coding_profile["mode"], "approval")
         harness.verify_continuation_state(state, {"report":saved})
         self.assertFalse(any(method in ("workspace.add", "session.create") for method, _ in calls))
+
+
+class SandboxProfileQuotingTests(unittest.TestCase):
+    def test_non_ascii_path_is_quoted_as_the_bytes_the_sandbox_matches(self):
+        # Sandbox profile strings have no \\uXXXX escape: an ASCII-escaped path
+        # names a different location, so its rule silently never applies.
+        self.assertEqual(harness.sb_quote(Path("/Users/jos\u00e9/Dise\u00f1o/candidate")), '"/Users/jos\u00e9/Dise\u00f1o/candidate"')
+        self.assertEqual(harness.sb_quote('/tmp/a"b\\c'), '"/tmp/a\\"b\\\\c"')
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(), "requires macOS sandbox-exec")
+    def test_rule_for_non_ascii_directory_actually_applies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve() / "Dise\u00f1o"
+            directory.mkdir()
+            (directory / "secret.txt").write_text("fixture")
+            read = ["/bin/cat", str(directory / "secret.txt")]
+            # Without a working sandbox-exec (e.g. a nested sandbox) a denial proves nothing.
+            control = subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)\n(allow default)\n"] + read, capture_output=True, timeout=20)
+            if control.returncode != 0 or control.stdout != b"fixture":
+                self.skipTest("sandbox-exec cannot apply a profile in this environment")
+            profile = "(version 1)\n(allow default)\n(deny file-read-data (subpath " + harness.sb_quote(directory) + "))\n"
+            result = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile] + read, capture_output=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0, "the quoted subpath rule did not match the real directory")
+            self.assertNotIn(b"fixture", result.stdout)
 
 
 if __name__ == "__main__":

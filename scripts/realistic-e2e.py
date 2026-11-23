@@ -173,7 +173,8 @@ def integrity(manifest):
 
 
 def sb_quote(value):
-    return json.dumps(str(value))
+    # Profile strings do not decode \uXXXX; keep non-ASCII path bytes literal.
+    return json.dumps(str(value), ensure_ascii=False)
 
 
 def sandbox_tests(candidate, python, independent):

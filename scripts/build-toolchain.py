@@ -40,7 +40,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def verify_dockerfile(data):
     text = data.decode("utf-8")
-    from_lines = [line for line in text.splitlines() if re.match(r"^FROM\s", line)]
+    # Docker matches instructions case-insensitively after optional indentation;
+    # any such spelling must reach the strict pin comparison below.
+    from_lines = [line for line in text.splitlines() if re.match(r"\s*FROM\s", line, re.IGNORECASE)]
     images = []
     for line in from_lines:
         match = re.fullmatch(r"FROM (\S+)(?: AS [a-z][a-z0-9_-]*)?", line)

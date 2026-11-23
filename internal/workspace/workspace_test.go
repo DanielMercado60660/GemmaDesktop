@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -152,5 +153,36 @@ func TestReplaceMismatchExplainsRecoveryWithoutUnescaping(t *testing.T) {
 	got, err := w.Read("source.py")
 	if err != nil || got.Content != content || got.Hash != f.AfterHash {
 		t.Fatal("mismatch mutated the file")
+	}
+}
+
+// Write replaces a file through a new temporary sibling; creating that sibling
+// is subject to the process umask, so the reviewed file's mode must be reapplied.
+func TestWritePreservesModeBeyondUmask(t *testing.T) {
+	old := syscall.Umask(022)
+	defer syscall.Umask(old)
+	w, dir := openTest(t)
+	for _, mode := range []os.FileMode{0664, 0775, 0600} {
+		p := filepath.Join(dir, "shared.sh")
+		os.Remove(p)
+		if err := os.WriteFile(p, []byte("echo 1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write("shared.sh", "echo 2\n", Hash([]byte("echo 1\n"))); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != mode {
+			t.Fatalf("mode %o became %o after edit", mode, info.Mode().Perm())
+		}
+		if b, err := os.ReadFile(p); err != nil || string(b) != "echo 2\n" {
+			t.Fatalf("%q %v", b, err)
+		}
 	}
 }

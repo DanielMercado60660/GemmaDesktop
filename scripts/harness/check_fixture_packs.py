@@ -23,13 +23,24 @@ def run(root, command):
     return subprocess.run(command, cwd=root, env=env, text=True,
                           capture_output=True, timeout=60, check=False)
 
+def same_json(a, b):
+    # The app grader compares decoded JSON, where true/false are never 1/0;
+    # Python's == would let a bool stand in for a number.
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same_json, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_json(a[k], b[k]) for k in a)
+    return a == b
+
 def contracts(root, task):
     payload = json.dumps([c['input'] for c in task['cases']], ensure_ascii=False)
     result = run(root, [*task['gradeCommand'], payload])
     if result.returncode:
         return False
     try:
-        return json.loads(result.stdout) == [c['expected'] for c in task['cases']]
+        return same_json(json.loads(result.stdout), [c['expected'] for c in task['cases']])
     except (ValueError, TypeError):
         return False
 

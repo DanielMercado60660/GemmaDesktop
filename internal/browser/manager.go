@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -143,7 +142,7 @@ func (m *Manager) read(ctx context.Context) (Page, error) {
 		return Page{}, err
 	}
 	u, err := url.Parse(page.URL)
-	if err != nil || u.Scheme != m.approved.Scheme || !strings.EqualFold(u.Host, m.approved.Host) {
+	if err != nil || !sameOrigin(u.Scheme, u.Host, m.approved) {
 		return Page{}, errors.New("page left the approved origin; its content is unavailable")
 	}
 	return page, nil

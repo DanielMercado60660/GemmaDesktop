@@ -28,7 +28,12 @@ type lockedWheel struct {
 var wheelRequirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9.!+_-]*)$`)
 var sha256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
+// pip does not continue a comment line, so its trailing backslash is dropped
+// before continuations are joined; otherwise it would hide the next requirement.
+var wheelCommentContinuation = regexp.MustCompile(`(?m)^([ \t]*#[^\r\n]*?)\\+(\r?)$`)
+
 func parseWheelLock(text string) ([]lockedWheel, error) {
+	text = wheelCommentContinuation.ReplaceAllString(text, "${1}${2}")
 	text = strings.ReplaceAll(text, "\\\r\n", " ")
 	text = strings.ReplaceAll(text, "\\\n", " ")
 	out := []lockedWheel{}

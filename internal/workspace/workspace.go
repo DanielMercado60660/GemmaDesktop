@@ -351,7 +351,14 @@ func (w *Workspace) Write(name, content, expectedHash string) (Change, error) {
 		return Change{}, err
 	}
 	defer r.Remove(tmp)
-	if _, err = io.WriteString(out, content); err == nil {
+	if !created {
+		// The umask applied to the new sibling; an existing file keeps its exact mode.
+		err = out.Chmod(mode)
+	}
+	if err == nil {
+		_, err = io.WriteString(out, content)
+	}
+	if err == nil {
 		err = out.Sync()
 	}
 	closeErr := out.Close()

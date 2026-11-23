@@ -367,6 +367,9 @@ func (m *Manager) AdvanceRunV2(id string, limits BatchLimits) (RunV2, error) {
 	if m.closed || len(m.jobs) > 0 {
 		return r, errors.New("another harness operation is active or the service is closed")
 	}
+	if m.developmentGradeCancel != nil {
+		return r, errors.New("development grading is active")
+	}
 	if err = m.validateRunV2(r); err != nil {
 		return r, err
 	}

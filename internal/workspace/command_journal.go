@@ -95,14 +95,19 @@ func PublishCommand(ctx context.Context, root, snapshot, journalDir string, base
 		return out, e
 	}
 	// Reject the entire publication before creating or applying its journal.
+	// A directory's mode is neither copied into the snapshot nor published, so a
+	// path that is a directory on both sides is not a change.
+	changed := func(before, after ManifestEntry) bool {
+		return before != after && !(before.Directory && after.Directory)
+	}
 	for name, before := range base.Files {
-		if TaskProtected(name, protected) && after.Files[name] != before {
+		if TaskProtected(name, protected) && changed(before, after.Files[name]) {
 			out.Status = "discarded_task_protection"
 			return out, fmt.Errorf("command changed task-protected path %q", name)
 		}
 	}
 	for name, entry := range after.Files {
-		if TaskProtected(name, protected) && base.Files[name] != entry {
+		if TaskProtected(name, protected) && changed(base.Files[name], entry) {
 			out.Status = "discarded_task_protection"
 			return out, fmt.Errorf("command changed task-protected path %q", name)
 		}

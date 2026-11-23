@@ -282,8 +282,12 @@ func (m *Manager) start(ctx context.Context, request StartRequest, mode startMod
 
 // Wait() reaps only the leader. A worker can ignore SIGTERM or outlive a
 // crashing parent, so confirm the exact owned process group is gone as well.
+//
+// Darwin answers EPERM, not ESRCH, while the group holds only exited members
+// that are not reaped yet. That is a group still going away, so keep waiting
+// for it within the caller's deadline instead of reporting a failed cleanup.
 func reapOwnedProcessGroup(ctx context.Context, group int) error {
-	if err := syscall.Kill(-group, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+	if err := syscall.Kill(-group, syscall.SIGKILL); err != nil && err != syscall.ESRCH && err != syscall.EPERM {
 		return err
 	}
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -293,7 +297,7 @@ func reapOwnedProcessGroup(ctx context.Context, group int) error {
 		if err == syscall.ESRCH {
 			return nil
 		}
-		if err != nil {
+		if err != nil && err != syscall.EPERM {
 			return err
 		}
 		select {
@@ -408,7 +412,9 @@ func (m *Manager) stopSpecific(ctx context.Context, expected *exec.Cmd) error {
 	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	m.mu.Unlock()
 	m.changed()
-	if err != nil && err != syscall.ESRCH {
+	// Darwin answers EPERM while the group holds only exited members that are
+	// not reaped yet; the wait goroutine still reports the real cleanup result.
+	if err != nil && err != syscall.ESRCH && err != syscall.EPERM {
 		return err
 	}
 	timer := time.NewTimer(3 * time.Second)
@@ -424,7 +430,7 @@ func (m *Manager) stopSpecific(ctx context.Context, expected *exec.Cmd) error {
 		err = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	m.mu.Unlock()
-	if err != nil && err != syscall.ESRCH {
+	if err != nil && err != syscall.ESRCH && err != syscall.EPERM {
 		return err
 	}
 	select {

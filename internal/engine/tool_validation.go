@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -77,7 +78,8 @@ func toolArgumentGuidance(name string, schema *jsonschema.Schema, args map[strin
 				continue
 			}
 			if math.Trunc(value) != value || value < *field.Minimum || value > *field.Maximum {
-				hints = append(hints, fmt.Sprintf("%s must be an integer from %g to %g (inclusive). Request a range within those bounds; use additional reads if needed.", key, *field.Minimum, *field.Maximum))
+				// %g would render a large bound such as 2000000 as 2e+06.
+				hints = append(hints, fmt.Sprintf("%s must be an integer from %s to %s (inclusive). Request a range within those bounds; use additional reads if needed.", key, strconv.FormatFloat(*field.Minimum, 'f', -1, 64), strconv.FormatFloat(*field.Maximum, 'f', -1, 64)))
 			}
 		}
 	}

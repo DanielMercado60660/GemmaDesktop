@@ -24,7 +24,9 @@ func ensureExecutionDir(abs string) error {
 		}
 		before, e := r.Lstat(component)
 		if errors.Is(e, os.ErrNotExist) {
-			if e = r.Mkdir(component, 0700); e != nil {
+			// Another workspace's setup may create a shared parent first; the
+			// winner's entry is still verified as a real directory below.
+			if e = r.Mkdir(component, 0700); e != nil && !errors.Is(e, os.ErrExist) {
 				return e
 			}
 			before, e = r.Lstat(component)

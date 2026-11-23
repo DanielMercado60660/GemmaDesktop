@@ -251,7 +251,13 @@ func (m *Manager) Execute(ctx context.Context, name string, args map[string]any)
 		case "write_file", "edit_file", "delete_file", "move_file", "make_directory":
 			for _, key := range []string{"path", "destination"} {
 				p, _ := args[key].(string)
-				if p != "" && workspace.TaskProtected(p, m.options.Verification.ProtectedPaths) {
+				// Protected paths are stored clean; compare the spelling the
+				// workspace will resolve ("./tests/x", "tests//x"), not the raw one.
+				clean, cleanErr := workspace.Clean(p, true)
+				if cleanErr != nil {
+					clean = p // the tool's own path checks report it
+				}
+				if p != "" && workspace.TaskProtected(clean, m.options.Verification.ProtectedPaths) {
 					// Ensuring a real directory already exists does not mutate a
 					// protected file or ancestor. All path/symlink guards still apply.
 					if name == "make_directory" {
@@ -349,13 +355,39 @@ func (m *Manager) Execute(ctx context.Context, name string, args map[string]any)
 		}
 		end := min(len(lines), start-1+count)
 		text := strings.Join(lines[start-1:end], "\n")
-		bounded := len(text) > 64<<10
-		text = clip(text, 64<<10)
+		// JSON escapes <, >, & and control bytes to six bytes each, so shrink
+		// the page until its encoding leaves room in encode's 128 KiB bound.
+		limit := 64 << 10
+		for limit > 1 {
+			if b, _ := json.Marshal(clip(text, limit)); len(b) <= 120<<10 {
+				break
+			}
+			limit = limit * 3 / 4
+		}
+		bounded := len(text) > limit
+		text = clip(text, limit)
+		if bounded {
+			// endLine is where the model continues from, so it must name the
+			// last line actually returned; a cut-off trailing line is dropped.
+			if cut := strings.LastIndexByte(text, '\n'); cut >= 0 {
+				text = text[:cut]
+			}
+			end = start + strings.Count(text, "\n")
+		}
 		m.serve(scope, v.Path, v.Hash)
 		return encode(map[string]any{"path": v.Path, "hash": v.Hash, "content": text, "startLine": start, "endLine": end, "totalLines": len(lines), "truncated": bounded || end < len(lines), "size": v.Size}), nil
 	case "search_files":
 		regex, _ := args["regex"].(bool)
 		v, e := m.workspace.Search(ctx, get("path"), get("query"), regex, number("limit", 50))
+		// Escaped or multi-byte match text can exceed encode's 128 KiB bound;
+		// return fewer whole matches rather than a cut-off, non-JSON result.
+		for len(v.Matches) > 1 {
+			if b, _ := json.Marshal(v.Matches); len(b) <= 120<<10 {
+				break
+			}
+			v.Matches = v.Matches[:len(v.Matches)*3/4]
+			v.Truncated = true
+		}
 		return encode(map[string]any{"matches": v.Matches, "truncated": v.Truncated, "filesScanned": v.FilesScanned}), e
 	case "write_file", "edit_file":
 		if _, e = workspace.Clean(get("path"), true); e != nil {
