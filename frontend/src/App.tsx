@@ -48,9 +48,8 @@ import {
   Film,
   ListChecks,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { api, openExternal } from "./bridge";
+import { api } from "./bridge";
+import { Orb, SafeMarkdown } from "./components/ChatPrimitives";
 import {
   createRefreshCoordinator,
   cacheSession,
@@ -76,6 +75,7 @@ import {
 } from "./lib/readiness";
 import { managedJobFinished } from "./lib/managedRuntime";
 import { pullJobFinished } from "./lib/modelDownloads";
+import { subscribeLiveEvents } from "./lib/liveEvents";
 import {
   normalizeState,
   applyStateRefresh,
@@ -167,84 +167,6 @@ function storeCheckCommand(workspaceId: string, text: string) {
     /* The command still applies to this window. */
   }
 }
-function Orb({ large = false }: { large?: boolean }) {
-  return (
-    <div className={cn("orb", large && "orb-large")} aria-hidden="true">
-      <svg viewBox="0 0 100 100">
-        <defs>
-          <linearGradient
-            id={large ? "orb-lg" : "orb-sm"}
-            x1="0"
-            y1="0"
-            x2="1"
-            y2="1"
-          >
-            <stop stopColor="#89c1ff" />
-            <stop offset=".5" stopColor="#5488ff" />
-            <stop offset="1" stopColor="#8a75ff" />
-          </linearGradient>
-        </defs>
-        {[0, 45, 90, 135].map((a) => (
-          <ellipse
-            key={a}
-            cx="50"
-            cy="50"
-            rx="20"
-            ry="39"
-            transform={`rotate(${a} 50 50)`}
-            fill="none"
-            stroke={`url(#${large ? "orb-lg" : "orb-sm"})`}
-            strokeWidth={large ? "1" : "1.5"}
-            strokeDasharray="1.3 6"
-            strokeLinecap="round"
-          />
-        ))}
-        <circle cx="50" cy="50" r="5" fill="#72a6ff" />
-        <circle cx="50" cy="11" r="2.4" fill="#aed3ff" />
-        <circle cx="79" cy="76" r="2" fill="#7c91ff" />
-      </svg>
-    </div>
-  );
-}
-const SafeMarkdown = memo(function SafeMarkdown({
-  text,
-  onLinkError,
-}: {
-  text: string;
-  onLinkError: (message: string) => void;
-}) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      skipHtml
-      components={{
-        a: ({ href, children }) => (
-          <button
-            className="markdown-link"
-            onClick={async () => {
-              if (href)
-                try {
-                  await openExternal(href);
-                } catch (error) {
-                  onLinkError((error as Error).message);
-                }
-            }}
-          >
-            {children}
-            <ArrowUpRight size={11} />
-          </button>
-        ),
-        img: ({ alt }) => (
-          <span className="inline-image-label">
-            [Image: {alt || "attachment"}]
-          </span>
-        ),
-      }}
-    >
-      {text}
-    </ReactMarkdown>
-  );
-});
 function statusIcon(s: string) {
   return s === "completed" ? (
     <Check size={14} />
@@ -396,11 +318,25 @@ function ApprovalCard({
   action: Action;
 }) {
   const [busy, setBusy] = useState(false);
-  async function respond(allow: boolean) {
+  async function respond(allow: boolean, scope?: string) {
     setBusy(true);
-    await action("approval.respond", { id: approval.id, allow });
+    await action("approval.respond", {
+      id: approval.id,
+      allow,
+      ...(scope ? { scope } : {}),
+    });
     setBusy(false);
   }
+  const argObj =
+    typeof approval.arguments === "object" && approval.arguments !== null
+      ? (approval.arguments as Record<string, unknown>)
+      : null;
+  const canScopeReadonlyCmd =
+    approval.tool === "run_command" && argObj?.readOnly === true;
+  const canScopeFile =
+    (approval.tool === "edit_file" || approval.tool === "write_file") &&
+    typeof argObj?.path === "string" &&
+    argObj.path.length > 0;
   return (
     <div className="approval-card">
       <div className="approval-title">
@@ -420,6 +356,19 @@ function ApprovalCard({
         <Button onClick={() => respond(false)} disabled={busy}>
           Deny
         </Button>
+        {canScopeReadonlyCmd && (
+          <Button
+            onClick={() => respond(true, "run_readonly_command")}
+            disabled={busy}
+          >
+            Allow read-only commands in run
+          </Button>
+        )}
+        {canScopeFile && (
+          <Button onClick={() => respond(true, "run_file")} disabled={busy}>
+            Allow edits to file in run
+          </Button>
+        )}
         <Button variant="default" onClick={() => respond(true)} loading={busy}>
           <Check size={14} />
           Approve this action
@@ -933,6 +882,20 @@ export default function App() {
       disposed = true;
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+  }, [refresh]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeLiveEvents(() => {
+      if (document.hidden || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!document.hidden) void refresh();
+      }, 40);
+    });
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe();
     };
   }, [refresh]);
   useEffect(() => {
@@ -2694,7 +2657,7 @@ export default function App() {
         open={attachmentModal}
         onClose={() => setAttachmentModal(false)}
         title="Attach a workspace file"
-        description="Use a path relative to the selected workspace. The backend validates access."
+        description="Use a path relative to the selected workspace (text files or PNG/JPEG/WebP/GIF images up to 2 MiB)."
       >
         <form
           className="form-stack"
@@ -2715,7 +2678,7 @@ export default function App() {
               autoFocus
               value={attachmentPath}
               onChange={(e) => setAttachmentPath(e.target.value)}
-              placeholder="src/main.go"
+              placeholder="src/main.go or diagram.png"
             />
           </Field>
           <div className="modal-actions">

@@ -1,14 +1,23 @@
 import type { Agent } from "../types";
-import { Field } from "./ui";
+import { Button, Field } from "./ui";
 const mechanisms = [
   ["repeatedFailureFeedback", "Explain repeated tool failures"],
   ["streamRepetitionGuard", "Stop repeated streamed output"],
   ["thinkingCycleGuard", "Interrupt repeated thinking and retry"],
+  ["thinkingBudgetGuard", "Interrupt excessive thinking before output"],
   ["explorationReminder", "Remind before excessive exploration"],
   ["residentReadReuse", "Reuse unchanged reads within a run"],
   ["duplicateResultProjection", "Shorten duplicate tool results"],
   ["deferredToolDiscovery", "Discover optional tools as needed"],
 ] as const;
+const recommendedMechanisms: NonNullable<Agent["harnessMechanisms"]> = {
+  repeatedFailureFeedback: true,
+  streamRepetitionGuard: true,
+  thinkingCycleGuard: true,
+  thinkingBudgetGuard: true,
+  residentReadReuse: true,
+  duplicateResultProjection: true,
+};
 export default function HarnessControls({
   agent,
   onChange,
@@ -25,6 +34,23 @@ export default function HarnessControls({
         stay off by default; the capability profile continues to enforce
         permissions.
       </p>
+      <div>
+        <Button
+          size="small"
+          type="button"
+          onClick={() =>
+            onChange({
+              ...agent,
+              harnessMechanisms: {
+                ...selected,
+                ...recommendedMechanisms,
+              },
+            })
+          }
+        >
+          Use recommended reliability guards
+        </Button>
+      </div>
       <Field label="Initial tool set">
         <select
           value={selected.toolSet || "all"}

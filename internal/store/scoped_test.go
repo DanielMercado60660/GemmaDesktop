@@ -76,6 +76,40 @@ func TestMutateConflictLeavesOriginalRecord(t *testing.T) {
 	}
 }
 
+func TestEntityChangesProjectsArtifactWithoutBeforeAfter(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "artifact-scope.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	before, err := s.EntityCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("artifact", Doc{
+		"id":        "art-1",
+		"runId":     "run-1",
+		"path":      "src/app.go",
+		"mediaType": "text/plain",
+		"size":      128,
+		"before":    strings.Repeat("old\n", 1000),
+		"after":     strings.Repeat("new\n", 1000),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.EntityChanges(before, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Resync || len(p.Changes) != 1 {
+		t.Fatalf("expected incremental artifact change without resync, got %+v", p)
+	}
+	ent := p.Changes[0].Entity
+	if ent["id"] != "art-1" || ent["path"] != "src/app.go" || ent["before"] != nil || ent["after"] != nil {
+		t.Fatalf("artifact projection leaked or dropped fields: %+v", ent)
+	}
+}
+
 func BenchmarkSelectedSessionHistory(b *testing.B) {
 	s, err := Open(filepath.Join(b.TempDir(), "history.db"))
 	if err != nil {

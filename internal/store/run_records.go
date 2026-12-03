@@ -20,7 +20,7 @@ type ToolRunSummary struct {
 	Records                                 []Doc
 }
 
-const actionPredicate = `COALESCE(json_extract(body,'$.tool'),'') NOT IN ('read_file','list_files','search_files')`
+const actionPredicate = `COALESCE(json_extract(body,'$.tool'),'') NOT IN ('read_file','outline_file','list_files','search_files')`
 
 func (s *Store) ToolSummary(runID string) (ToolRunSummary, error) {
 	summary := ToolRunSummary{Records: []Doc{}}

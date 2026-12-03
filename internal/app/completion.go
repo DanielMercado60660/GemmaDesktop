@@ -146,15 +146,11 @@ func (c *Core) completionBackend(ctx context.Context, runtimeID, model string, c
 	}
 	if runtimeID == ollamaRuntimeID {
 		client := c.Client()
-		m, err := client.ResolveModel(ctx, model)
+		m, info, err := client.InspectModel(ctx, model, "completion")
 		if err != nil {
 			return nil, nil, err
 		}
 		version, err := client.Version(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		info, err := client.Show(ctx, model)
 		if err != nil {
 			return nil, nil, err
 		}

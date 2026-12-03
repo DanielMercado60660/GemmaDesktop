@@ -38,7 +38,7 @@ func mutatingCall(call ToolCall) bool {
 // including mcp_call (an external server can write files) and tools added
 // later, is a possible change until it is shown to be read-only here.
 var workspaceReadOnlyTools = map[string]bool{
-	"list_files": true, "read_file": true, "search_files": true,
+	"list_files": true, "read_file": true, "outline_file": true, "search_files": true,
 	"git_status": true, "git_diff": true, "git_history": true, "git_branches": true, "git_file": true, "git_blame": true,
 	"mcp_list": true, "skill_resources": true, "discover_tools": true, "plan_update": true, "checkpoint_snapshot": true,
 	"setup_dependencies": true, "delegate_readonly": true, "verify_task": true,

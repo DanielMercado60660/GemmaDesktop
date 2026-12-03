@@ -57,7 +57,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("SQLite %s is not qualified for WAL; require 3.51.3 or newer", s.Version)
 	}
-	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON", "PRAGMA busy_timeout=5000"} {
+	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA foreign_keys=ON", "PRAGMA busy_timeout=5000"} {
 		if _, err = db.Exec(q); err != nil {
 			db.Close()
 			return nil, err
@@ -68,7 +68,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if version > 2 {
+	if version > 3 {
 		db.Close()
 		return nil, fmt.Errorf("database schema %d is newer than this application", version)
 	}
@@ -101,6 +101,18 @@ func Open(path string) (*Store, error) {
 			}
 		}
 		if err = s.migrateV2(); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	if version < 3 {
+		if version == 2 {
+			if err = s.Backup(path + ".pre-v3-" + ID() + ".bak"); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("back up schema v2: %w", err)
+			}
+		}
+		if err = s.migrateV3(); err != nil {
 			db.Close()
 			return nil, err
 		}
@@ -197,7 +209,13 @@ func (s *Store) Event(d Doc) (Doc, error) {
 	if e != nil {
 		return nil, e
 	}
-	r, e := s.db.Exec(`INSERT INTO events(id,run_id,body) VALUES(?,?,?)`, d["id"], String(d, "runId"), string(b))
+	runID := String(d, "runId")
+	evType := String(d, "type")
+	sessionID := String(d, "sessionId")
+	r, e := s.db.Exec(
+		`INSERT INTO events(id,run_id,type,session_id,body) VALUES(?,?,?,COALESCE(NULLIF(?,''),(SELECT COALESCE(json_extract(body,'$.sessionId'),'') FROM entities WHERE kind='run' AND id=?),''),?)`,
+		d["id"], runID, evType, sessionID, runID, string(b),
+	)
 	if e != nil {
 		return nil, e
 	}

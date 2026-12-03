@@ -50,6 +50,7 @@ const collections = {
   run: "runs",
   agent: "agents",
   workflow: "workflows",
+  artifact: "artifacts",
   approval: "approvals",
 } as const;
 // A null result requests a full snapshot. Older pages never regress either

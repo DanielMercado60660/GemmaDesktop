@@ -86,7 +86,7 @@ func (c *Core) videoCall(ctx context.Context, method string, p Doc) (any, error)
 		clips, err := c.videos.List(workspaceID)
 		return Doc{"clips": clips}, err
 	case "video.import":
-		return c.videos.Import(workspaceID, str(p, "path"))
+		return c.videos.ImportWithOptions(workspaceID, str(p, "path"), media.ImportOptions{Normalize: p["normalize"] == true})
 	case "video.index":
 		return c.videos.Index(workspaceID, str(p, "clipId"))
 	case "video.get":

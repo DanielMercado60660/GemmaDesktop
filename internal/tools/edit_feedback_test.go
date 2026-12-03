@@ -170,3 +170,87 @@ func TestProtectedDirectoryNoOpCannotBecomeMutationAfterGuidance(t *testing.T) {
 		t.Fatal("protected ancestor was recreated")
 	}
 }
+
+func TestMultiHunkEditAppliesAtomicallyAndRejectsOverlapOrMixedArgs(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "multi.go")
+	orig := "package p\n\nvar a = 1\nvar b = 2\nvar c = 3\n"
+	if err := os.WriteFile(path, []byte(orig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	approvals := 0
+	m, err := New(root, Options{
+		ArtifactDir: t.TempDir(),
+		Approve:     func(context.Context, Approval) error { approvals++; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx := WithRevisionScope(t.Context(), "s1")
+	if _, err := m.Execute(ctx, "read_file", map[string]any{"path": "multi.go"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overlapping hunks fail before approval.
+	if _, err := m.Execute(ctx, "edit_file", map[string]any{
+		"path": "multi.go",
+		"edits": []any{
+			map[string]any{"oldText": "var a = 1\nvar b = 2", "newText": "var a = 10"},
+			map[string]any{"oldText": "var b = 2\nvar c = 3", "newText": "var c = 30"},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "overlap") || approvals != 0 {
+		t.Fatalf("expected overlap rejection before approval, got err=%v approvals=%d", err, approvals)
+	}
+
+	// Mixing oldText and edits or omitting both fails before approval.
+	if _, err := m.Execute(ctx, "edit_file", map[string]any{
+		"path":    "multi.go",
+		"oldText": "var a = 1",
+		"newText": "var a = 10",
+		"edits":   []any{map[string]any{"oldText": "var c = 3", "newText": "var c = 30"}},
+	}); err == nil || approvals != 0 {
+		t.Fatalf("expected mixed args error before approval, got %v approvals=%d", err, approvals)
+	}
+	if _, err := m.Execute(ctx, "edit_file", map[string]any{"path": "multi.go"}); err == nil || approvals != 0 {
+		t.Fatalf("expected missing args error before approval, got %v approvals=%d", err, approvals)
+	}
+
+	// Apply 3 out-of-order non-overlapping hunks atomically.
+	res, err := m.Execute(ctx, "edit_file", map[string]any{
+		"path": "multi.go",
+		"edits": []any{
+			map[string]any{"oldText": "var c = 3", "newText": "var c = 30"},
+			map[string]any{"oldText": "var a = 1", "newText": "var a = 10"},
+			map[string]any{"oldText": "var b = 2", "newText": "var b = 20"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := res.Data.(map[string]any)
+	if data["applied"] != true || data["replacements"] != 3 || approvals != 1 {
+		t.Fatalf("unexpected multi-hunk result: %+v approvals=%d", data, approvals)
+	}
+	got, _ := os.ReadFile(path)
+	want := "package p\n\nvar a = 10\nvar b = 20\nvar c = 30\n"
+	if string(got) != want {
+		t.Fatalf("content=%q want %q", got, want)
+	}
+
+	// Replay at unchanged resulting revision returns alreadyApplied without re-applying.
+	replay, err := m.Execute(ctx, "edit_file", map[string]any{
+		"path": "multi.go",
+		"edits": []any{
+			map[string]any{"oldText": "var c = 3", "newText": "var c = 30"},
+			map[string]any{"oldText": "var a = 1", "newText": "var a = 10"},
+			map[string]any{"oldText": "var b = 2", "newText": "var b = 20"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rdata := replay.Data.(map[string]any); rdata["alreadyApplied"] != true || approvals != 1 {
+		t.Fatalf("expected alreadyApplied replay, got %+v approvals=%d", rdata, approvals)
+	}
+}

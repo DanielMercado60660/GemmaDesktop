@@ -72,8 +72,8 @@ func validateProfile(p CapabilityProfile) error {
 	if p.Version != 1 || p.Name == "" || len(p.Name) > 200 {
 		return errors.New("capability version 1 and name required")
 	}
-	if p.ExecutionProfile != "restricted" && p.ExecutionProfile != "docker" {
-		return errors.New("executionProfile must be restricted or docker")
+	if p.ExecutionProfile != "restricted" && p.ExecutionProfile != "seatbelt-multiprocess" && p.ExecutionProfile != "docker" {
+		return errors.New("executionProfile must be restricted, seatbelt-multiprocess, or docker")
 	}
 	if len(p.Tools) > 100 || len(p.SkillIDs) > 32 || len(p.MCP) > 32 || len(p.DelegateAgentIDs) > 16 {
 		return errors.New("capability selection exceeds bounds")

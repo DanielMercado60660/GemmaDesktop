@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,6 +184,63 @@ func TestWritePreservesModeBeyondUmask(t *testing.T) {
 		}
 		if b, err := os.ReadFile(p); err != nil || string(b) != "echo 2\n" {
 			t.Fatalf("%q %v", b, err)
+		}
+	}
+}
+
+func TestSearchGitignoreGlobAndDeterministicOrder(t *testing.T) {
+	w, root := openTest(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("# comment\nignored_dir/\n*.log\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "ignored_dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "ignored_dir", "secret.go"), []byte("needle\n"), 0600)
+	_ = os.WriteFile(filepath.Join(root, "app.log"), []byte("needle\n"), 0600)
+	_ = os.WriteFile(filepath.Join(root, "src", "b.go"), []byte("needle B\n"), 0600)
+	_ = os.WriteFile(filepath.Join(root, "src", "a.go"), []byte("needle A\n"), 0600)
+	_ = os.WriteFile(filepath.Join(root, "src", "notes.md"), []byte("needle md\n"), 0600)
+
+	res, err := w.SearchWithOptions(t.Context(), ".", SearchOptions{Query: "needle", Glob: "*.go", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Matches) != 2 || res.Matches[0].Path != "src/a.go" || res.Matches[1].Path != "src/b.go" {
+		t.Fatalf("unexpected matches: %+v", res)
+	}
+}
+
+func BenchmarkWorkspaceSearch(b *testing.B) {
+	dir := b.TempDir()
+	for d := 0; d < 20; d++ {
+		sub := filepath.Join(dir, fmt.Sprintf("pkg%02d", d))
+		if err := os.MkdirAll(sub, 0700); err != nil {
+			b.Fatal(err)
+		}
+		for f := 0; f < 25; f++ {
+			body := strings.Repeat("func placeholder() int { return 42 }\n", 80)
+			if d == 19 && f == 24 {
+				body += "func targetNeedle() int { return 1 }\n"
+			}
+			if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("file%02d.go", f)), []byte(body), 0600); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	w, err := Open(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.Close()
+	b.ReportAllocs()
+	for b.Loop() {
+		res, err := w.SearchWithOptions(b.Context(), ".", SearchOptions{Query: "targetNeedle", Glob: "*.go", Limit: 10})
+		if err != nil || len(res.Matches) != 1 {
+			b.Fatalf("search failed: %+v err=%v", res, err)
 		}
 	}
 }

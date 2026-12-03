@@ -6,7 +6,7 @@ export interface CapabilityProfile {
   skillIds: string[];
   mcp: Array<{ serverId: string; tools: string[] }>;
   delegateAgentIds: string[];
-  executionProfile: "restricted" | "docker";
+  executionProfile: "restricted" | "seatbelt-multiprocess" | "docker";
   projectGuidance: boolean;
   privatePaths?: string[];
   revision?: number;
@@ -43,6 +43,12 @@ export function capabilityToolDescription(
 ): string {
   if (tool.name === "run_command" && executionProfile === "docker") {
     return "Run an approved program in the pinned Linux Docker image. Builds and tests may use subprocesses. Commands have no network access. Permitted source changes are checked before publication; readOnly:true protects source while private dependencies and caches remain writable.";
+  }
+  if (
+    tool.name === "run_command" &&
+    executionProfile === "seatbelt-multiprocess"
+  ) {
+    return "Run an approved program in the macOS workspace sandbox with bounded child processes allowed (go test, pytest, npm, compilers). Network, credentials, and Git writes remain denied.";
   }
   return tool.description || "";
 }

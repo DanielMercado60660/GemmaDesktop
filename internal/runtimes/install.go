@@ -165,10 +165,14 @@ func (m *Manager) Install(buildID string) (Job, error) {
 		} else if err = os.Rename(staging, destination); err != nil {
 			return err
 		}
+		fileStats, err := collectFileStats(ctx, destination, manifest.Files)
+		if err != nil {
+			return err
+		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		previous, had := m.state.Installed[buildID]
-		m.state.Installed[buildID] = Installed{ID: buildID, ManifestDigest: digestJSON(manifest), InstalledAt: time.Now().UTC()}
+		m.state.Installed[buildID] = Installed{ID: buildID, ManifestDigest: digestJSON(manifest), InstalledAt: time.Now().UTC(), FileStats: fileStats}
 		if err = m.persistLocked(); err != nil {
 			if had {
 				m.state.Installed[buildID] = previous
@@ -319,6 +323,118 @@ func verifyInventory(ctx context.Context, directory string, files []File) error 
 	return nil
 }
 
+func collectFileStats(ctx context.Context, directory string, files []File) (map[string]FileStatReceipt, error) {
+	expected := make(map[string]File, len(files))
+	for _, file := range files {
+		expected[file.Path] = file
+	}
+	stats := make(map[string]FileStatReceipt, len(files))
+	err := filepath.WalkDir(directory, func(filename string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return errors.New("artifact inventory contains a symbolic link")
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(directory, filename)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		if _, ok := expected[slashRel]; !ok {
+			return errors.New("artifact contains an undeclared file")
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		receipt, ok := fileStatReceipt(info)
+		if !ok {
+			return errors.New("unable to inspect artifact file metadata")
+		}
+		stats[slashRel] = receipt
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(stats) != len(files) {
+		return nil, errors.New("installed artifact is missing files")
+	}
+	return stats, nil
+}
+
+// verifyInventoryWithReceipt checks immutable stat receipts (size, read-only
+// mode, mtime, dev, ino) and falls back to full SHA-256 verification whenever
+// any stat differs or receipts are absent (for example legacy installations).
+func verifyInventoryWithReceipt(ctx context.Context, directory string, files []File, receipts map[string]FileStatReceipt) error {
+	if len(files) == 0 || len(receipts) != len(files) {
+		return verifyInventory(ctx, directory, files)
+	}
+	expected := make(map[string]File, len(files))
+	for _, file := range files {
+		expected[file.Path] = file
+	}
+	seen := 0
+	matched := true
+	err := filepath.WalkDir(directory, func(filename string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return errors.New("artifact inventory contains a symbolic link")
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(directory, filename)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		file, ok := expected[slashRel]
+		if !ok {
+			return errors.New("artifact contains an undeclared file")
+		}
+		wantStat, hasReceipt := receipts[slashRel]
+		if !hasReceipt {
+			matched = false
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if (info.Mode()&0111 != 0) != file.Executable || info.Mode()&0222 != 0 || info.Size() != file.Size {
+			matched = false
+			return nil
+		}
+		gotStat, ok := fileStatReceipt(info)
+		if !ok || gotStat != wantStat {
+			matched = false
+			return nil
+		}
+		seen++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !matched || seen != len(files) {
+		return verifyInventory(ctx, directory, files)
+	}
+	return nil
+}
+
 func (m *Manager) AcquireModel(modelID string) (Job, error) {
 	m.mu.Lock()
 	model, ok := m.models[modelID]
@@ -408,10 +524,14 @@ func (m *Manager) AcquireModel(modelID string) (Job, error) {
 		} else if err = os.Rename(staging, root); err != nil {
 			return err
 		}
+		fileStats, err := collectFileStats(ctx, filepath.Join(root, model.ServeName), files)
+		if err != nil {
+			return err
+		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		old, had := m.state.Models[modelID]
-		m.state.Models[modelID] = Installed{ID: modelID, ManifestDigest: digestJSON(model), InstalledAt: time.Now().UTC()}
+		m.state.Models[modelID] = Installed{ID: modelID, ManifestDigest: digestJSON(model), InstalledAt: time.Now().UTC(), FileStats: fileStats}
 		if err := m.persistLocked(); err != nil {
 			if had {
 				m.state.Models[modelID] = old

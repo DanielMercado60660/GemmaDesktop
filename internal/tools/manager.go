@@ -154,7 +154,11 @@ func New(root string, options Options) (*Manager, error) {
 			switch executor := options.Executor.(type) {
 			case *execution.DockerExecutor:
 				d.Description = "Run an approved program using " + executor.Description() + ". Ordinary permitted source changes update the original workspace before the tool returns. readOnly:true mounts source read-only; private dependencies and caches remain writable. Linux commands use the image PATH, not Homebrew executables. Nonzero exitCode means failure; inspect publication independently."
-			case nil, *execution.Runner:
+			case *execution.Runner:
+				if executor != nil && executor.AllowSubprocesses {
+					d.Description = "Run an approved program in the macOS workspace sandbox with bounded child processes allowed (go test, pytest, npm, compilers). Set readOnly:true for verification tests that must not alter source or test files; private temporary files remain writable. Network, credentials, and Git writes are denied. Stdout/stderr retain bounded first/last output. Nonzero exitCode means failure."
+				}
+			case nil:
 			default:
 				d.Description += " Execution: " + executor.Description() + "."
 			}
@@ -186,7 +190,7 @@ func (m *Manager) readOnly() bool {
 }
 func readTool(name string) bool {
 	switch name {
-	case "list_files", "read_file", "search_files", "git_status", "git_diff", "git_history", "git_branches", "git_file", "git_blame", "mcp_list", "verify_task":
+	case "list_files", "read_file", "outline_file", "search_files", "git_status", "git_diff", "git_history", "git_branches", "git_file", "git_blame", "mcp_list", "verify_task":
 		return true
 	}
 	return false
@@ -376,9 +380,16 @@ func (m *Manager) Execute(ctx context.Context, name string, args map[string]any)
 		}
 		m.serve(scope, v.Path, v.Hash)
 		return encode(map[string]any{"path": v.Path, "hash": v.Hash, "content": text, "startLine": start, "endLine": end, "totalLines": len(lines), "truncated": bounded || end < len(lines), "size": v.Size}), nil
+	case "outline_file":
+		return m.outlineFile(scope, get("path"))
 	case "search_files":
 		regex, _ := args["regex"].(bool)
-		v, e := m.workspace.Search(ctx, get("path"), get("query"), regex, number("limit", 50))
+		v, e := m.workspace.SearchWithOptions(ctx, get("path"), workspace.SearchOptions{
+			Query: get("query"),
+			Regex: regex,
+			Glob:  get("glob"),
+			Limit: number("limit", 50),
+		})
 		// Escaped or multi-byte match text can exceed encode's 128 KiB bound;
 		// return fewer whole matches rather than a cut-off, non-JSON result.
 		for len(v.Matches) > 1 {
@@ -394,11 +405,16 @@ func (m *Manager) Execute(ctx context.Context, name string, args map[string]any)
 			return result, e
 		}
 		reason := "Apply this exact text change at the supplied file revision. The original and new text will be retained as an artifact."
+		var editHunks []workspace.EditHunk
 		if name == "edit_file" {
-			if replay, ok := m.completedEditResult(scope, get("path"), get("oldText"), get("newText"), get("expectedHash")); ok {
+			editHunks, e = parseEditHunks(args)
+			if e != nil {
+				return result, e
+			}
+			if replay, ok := m.completedEditResult(scope, get("path"), editHunks, get("expectedHash")); ok {
 				return replay, nil
 			}
-			plan, e := m.workspace.LocateReplacement(get("path"), get("oldText"), get("expectedHash"))
+			plan, e := m.workspace.LocateReplacements(get("path"), editHunks, get("expectedHash"))
 			if e != nil {
 				return result, e
 			}
@@ -452,16 +468,16 @@ func (m *Manager) Execute(ctx context.Context, name string, args map[string]any)
 		if name == "write_file" {
 			change, err = m.workspace.Write(get("path"), get("content"), get("expectedHash"))
 		} else {
-			change, err = m.workspace.Replace(get("path"), get("oldText"), get("newText"), get("expectedHash"))
+			change, err = m.workspace.ReplaceMulti(get("path"), editHunks, get("expectedHash"))
 		}
 		if err != nil {
 			return result, err
 		}
 		m.serve(scope, change.Path, change.AfterHash)
 		if name == "edit_file" {
-			m.rememberEdit(scope, change.Path, get("oldText"), get("newText"), change.AfterHash)
+			m.rememberEdit(scope, change.Path, editHunks, change.AfterHash)
 		}
-		data := appliedChangeData(name, change, revisionNote)
+		data := appliedChangeData(name, change, revisionNote, len(editHunks))
 		result = encode(data)
 		result.Artifacts = []Artifact{{Path: change.Path, Before: change.Before, After: change.After, MediaType: "text/plain", Size: int64(len(change.After))}}
 		if backup.Path != "" {
@@ -791,9 +807,10 @@ func catalogue() []Definition {
 		def("verify_task", "Run the host-declared task verification command read-only. A successful receipt records the exact source revision verified. Takes no arguments.", map[string]any{}),
 		def("list_files", "List a selected workspace directory; protected paths are omitted.", map[string]any{"path": path}),
 		def("read_file", "Read bounded text and its complete revision hash. Use line ranges for large files.", map[string]any{"path": path, "startLine": integer(1, 2000000), "lineCount": integer(1, 500)}, "path"),
-		def("search_files", "Search workspace text. Skips symlinks, secrets, generated dependencies, and large binary files.", map[string]any{"path": path, "query": str("Literal text or a Go regular expression."), "regex": map[string]any{"type": "boolean"}, "limit": integer(1, 100)}, "query"),
+		def("outline_file", "List structural symbols (functions, types, classes, headings) with line ranges and the complete file revision hash before reading a large file in full.", map[string]any{"path": path}, "path"),
+		def("search_files", "Search workspace text. Skips symlinks, secrets, .gitignore rules, generated dependencies, and large binary files.", map[string]any{"path": path, "query": str("Literal text or a Go regular expression."), "regex": map[string]any{"type": "boolean"}, "glob": map[string]any{"type": "string", "maxLength": 256, "description": "Optional file glob filter such as *.go or src/*.py."}, "limit": integer(1, 100)}, "query"),
 		def("write_file", "Create or replace a text file only after approval and an exact revision check. The before/after content becomes an artifact.", map[string]any{"path": path, "content": str("Complete UTF-8 text."), "expectedHash": hash}, "path", "content"),
-		def("edit_file", "Apply one exact replacement after approval and a revision check. Prefer the shortest unique existing span. Supply only replacement file text, excluding tool response headers and markers. Use actual newlines encoded once in the JSON arguments, not copied JSON escape sequences. Repeating your last successful identical edit at its unchanged resulting revision returns alreadyApplied without another change; use a different current snippet for an additional transformation. If no match is found, re-read before retrying or write the complete file with its fresh hash.", map[string]any{"path": path, "oldText": str("Shortest existing text occurring exactly once, including actual newlines where needed."), "newText": str("Only the replacement file text, without tool response headers or markers; use actual newlines and encode JSON once."), "expectedHash": hash}, "path", "oldText", "newText"),
+		def("edit_file", "Apply one exact replacement (oldText/newText) or up to 32 non-overlapping replacements (edits[]) atomically after approval and a revision check. Prefer the shortest unique existing span. Supply only replacement file text, excluding tool response headers and markers. Use actual newlines encoded once in the JSON arguments, not copied JSON escape sequences. Repeating your last successful identical edit at its unchanged resulting revision returns alreadyApplied without another change; use a different current snippet for an additional transformation. If no match is found, re-read before retrying or write the complete file with its fresh hash.", map[string]any{"path": path, "oldText": str("Shortest existing text occurring exactly once, including actual newlines where needed."), "newText": str("Only the replacement file text, without tool response headers or markers; use actual newlines and encode JSON once."), "edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 32, "description": "Optional batch of non-overlapping {oldText, newText} replacements applied atomically at one revision check. Mutually exclusive with top-level oldText/newText.", "items": map[string]any{"type": "object", "properties": map[string]any{"oldText": str("Unique existing span."), "newText": str("Replacement text.")}, "required": []string{"oldText", "newText"}, "additionalProperties": false}}, "expectedHash": hash}, "path"),
 		def("make_directory", "Create one directory after approval; the parent must already exist. If the directory already exists, report success without changing it or requesting approval.", map[string]any{"path": path}, "path"),
 		def("move_file", "Move one regular text file to a nonexistent destination after approval and hash validation. Saves a durable before-image checkpoint.", map[string]any{"path": path, "destination": path, "expectedHash": hash}, "path", "destination"),
 		def("delete_file", "Delete one regular text file after approval and hash validation. Requires a durable before-image checkpoint; directories are unsupported.", map[string]any{"path": path, "expectedHash": hash}, "path"),
@@ -911,7 +928,11 @@ func (m *Manager) prepareCommand(args map[string]any) (bool, error) {
 	}
 	executable, _ := args["executable"].(string)
 	_, docker := m.options.Executor.(*execution.DockerExecutor)
-	if err := commandMisuse(executable, argv, docker); err != nil {
+	allowSubprocesses := docker
+	if runner, ok := m.options.Executor.(*execution.Runner); ok && runner != nil && runner.AllowSubprocesses {
+		allowSubprocesses = true
+	}
+	if err := commandMisuse(executable, argv, allowSubprocesses); err != nil {
 		return false, err
 	}
 	if m.readOnly() {

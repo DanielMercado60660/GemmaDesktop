@@ -231,3 +231,28 @@ it("keeps the entire state identity for a no-change poll", () => {
   )!;
   expect(result.state).toBe(state);
 });
+
+it("applies artifact additions and updates incrementally without resync", () => {
+  const state = fixture();
+  const update = page();
+  update.changes = [
+    {
+      sequence: 11,
+      kind: "artifact",
+      id: "art-1",
+      entity: {
+        id: "art-1",
+        runId: "r",
+        path: "src/main.ts",
+        mediaType: "text/plain",
+        size: 42,
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+    },
+  ];
+  update.cursor = 11;
+  const result = applyStateRefresh(state, update, 10, 20)!;
+  expect(result).not.toBeNull();
+  expect(result.state.artifacts).toHaveLength(1);
+  expect(result.state.artifacts[0].path).toBe("src/main.ts");
+});

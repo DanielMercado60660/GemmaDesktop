@@ -39,9 +39,10 @@ type Core struct {
 	inferenceGate *inference.AdmissionGate
 	managed       *runtimes.Manager
 	runtimeGuard  sync.Mutex
-	runs          map[string]context.CancelFunc
-	workspaceRuns map[string]string
-	approvals     map[string]chan bool
+	runs              map[string]context.CancelFunc
+	workspaceRuns     map[string]string
+	approvals         map[string]chan bool
+	runApprovalScopes map[string]map[string]bool
 	pulls         map[string]context.CancelFunc
 	evals         map[string]context.CancelFunc
 	pullState     map[string]Doc
@@ -52,6 +53,8 @@ type Core struct {
 	videos        *media.Manager
 	videoAccess   *videoMediaAccess
 	harness       *harness.Manager
+	liveMu        sync.Mutex
+	liveSubs      map[chan LiveEvent]struct{}
 	PickFolder    func() (string, error)
 	OpenPath      func(path string, reveal bool) error
 	OpenURL       func(url string) error
@@ -247,7 +250,66 @@ func number(d Doc, k string, def int) int {
 	return def
 }
 func obj(v any) Doc   { b, _ := json.Marshal(v); d := Doc{}; _ = json.Unmarshal(b, &d); return d }
-func clone(d Doc) Doc { return obj(d) }
+func clone(d Doc) Doc { return cloneDoc(d) }
+
+func cloneDoc(d Doc) Doc {
+	if d == nil {
+		return nil
+	}
+	out := make(Doc, len(d))
+	for k, v := range d {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return x
+	case Doc:
+		return cloneDoc(x)
+	case map[string]any:
+		if x == nil {
+			return nil
+		}
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = cloneValue(item)
+		}
+		return out
+	case []any:
+		if x == nil {
+			return nil
+		}
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = cloneValue(item)
+		}
+		return out
+	case []Doc:
+		if x == nil {
+			return nil
+		}
+		out := make([]Doc, len(x))
+		for i, item := range x {
+			out[i] = cloneDoc(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), x...)
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return x
+		}
+		var out any
+		if json.Unmarshal(b, &out) != nil {
+			return x
+		}
+		return out
+	}
+}
 func required(d Doc, k string) (string, error) {
 	s := strings.TrimSpace(str(d, k))
 	if s == "" {
@@ -260,6 +322,9 @@ func active(status string) bool {
 }
 func (c *Core) Emit(runID, kind, title, detail string, data any) error {
 	_, e := c.Store.Event(Doc{"runId": runID, "type": kind, "title": title, "detail": detail, "data": data})
+	if e == nil {
+		c.publishLiveEvent(LiveEvent{Type: kind, RunID: runID})
+	}
 	return e
 }
 func (c *Core) Snapshot() (Doc, error) {
@@ -427,7 +492,7 @@ func (c *Core) Call(ctx context.Context, method string, p Doc) (any, error) {
 	case "run.graph":
 		return c.Store.RunGraph(str(p, "id"))
 	case "approval.respond":
-		return c.respondApproval(str(p, "id"), p["allow"] == true)
+		return c.respondApprovalScoped(str(p, "id"), p["allow"] == true, str(p, "scope"))
 	case "settings.save":
 		return c.saveSettings(p)
 	case "model.refresh":

@@ -638,3 +638,45 @@ func TestFrozenCandidateQualificationPreservesActiveAndRollbackSelections(t *tes
 		t.Fatal("candidate qualification/start changed active or rollback selections")
 	}
 }
+
+func TestFastStatReceiptDetectsTamperingAndHotCacheSizing(t *testing.T) {
+	if recommendedHotCacheFlag(64<<30) != "8GB" || recommendedHotCacheFlag(36<<30) != "4GB" || recommendedHotCacheFlag(24<<30) != "2GB" || recommendedHotCacheFlag(16<<30) != "0" {
+		t.Fatal("unexpected hot-cache sizing")
+	}
+	m, manifest, model := installedFixture(t)
+	if err := m.Activate(manifest.ID); err != nil {
+		t.Fatal(err)
+	}
+	req := StartRequest{BuildID: manifest.ID, ModelID: model.ID, ContextTokens: 2048}
+	if _, err := m.Qualify(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	installedModel := m.state.Models[model.ID]
+	m.mu.Unlock()
+	if len(installedModel.FileStats) != len(model.Files) {
+		t.Fatalf("missing file stat receipts: %+v", installedModel.FileStats)
+	}
+	// Clean start succeeds with stat receipts present.
+	conn, err := m.Start(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn.BuildID != manifest.ID {
+		t.Fatal("unexpected build")
+	}
+	if err := m.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Mutating a model file must cause Start to fail closed even when stat receipts exist.
+	target := filepath.Join(m.root, "models", model.ID, model.ServeName, "config.json")
+	if err := os.Chmod(target, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(`{"model_type":"tampered"}`), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(t.Context(), req); err == nil {
+		t.Fatal("tampered model started despite stat receipt")
+	}
+}

@@ -171,7 +171,9 @@ export default function Capabilities({
               <span>
                 {p.executionProfile === "docker"
                   ? "Docker coding"
-                  : "Restricted commands"}
+                  : p.executionProfile === "seatbelt-multiprocess"
+                    ? "macOS multi-process"
+                    : "Restricted commands"}
               </span>
               <span>{p.delegateAgentIds.length} delegates</span>
             </div>
@@ -233,6 +235,9 @@ export default function Capabilities({
                   }
                 >
                   <option value="restricted">Restricted macOS commands</option>
+                  <option value="seatbelt-multiprocess">
+                    macOS multi-process sandbox (go test / npm / builds)
+                  </option>
                   <option value="docker">
                     Docker · Linux builds and tests
                   </option>

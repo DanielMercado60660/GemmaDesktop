@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -249,4 +250,125 @@ func TestGenerationMetricsRemainAuditOnlyAcrossPresentationPages(t *testing.T) {
 	if err != nil || len(page.Events) != 1 || page.Events[0]["seq"] != newEvent["seq"] || page.HasMore {
 		t.Fatalf("visible append after metrics-only tail was skipped: page=%+v err=%v", page, err)
 	}
+}
+
+func TestMigrateV2ToV3BackfillsIndexedEvents(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "legacy-v2.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`CREATE TABLE entities(kind TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,updated TEXT NOT NULL,PRIMARY KEY(kind,id))`,
+		`CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,run_id TEXT NOT NULL,body TEXT NOT NULL)`,
+		`CREATE INDEX events_run ON events(run_id,seq)`,
+		`CREATE INDEX entities_session ON entities(kind,json_extract(body,'$.sessionId'),updated,id)`,
+		`CREATE INDEX entities_workspace ON entities(kind,json_extract(body,'$.workspaceId'),updated,id)`,
+		`CREATE TABLE entity_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,id TEXT NOT NULL)`,
+		`CREATE INDEX entity_changes_identity ON entity_changes(kind,id,seq)`,
+		`CREATE TRIGGER entities_insert_change AFTER INSERT ON entities BEGIN INSERT INTO entity_changes(kind,id) VALUES(NEW.kind,NEW.id); END`,
+		`CREATE TRIGGER entities_update_change AFTER UPDATE ON entities BEGIN INSERT INTO entity_changes(kind,id) VALUES(NEW.kind,NEW.id); END`,
+		`CREATE TRIGGER entities_delete_change AFTER DELETE ON entities BEGIN INSERT INTO entity_changes(kind,id) VALUES(OLD.kind,OLD.id); END`,
+		`INSERT INTO entities(kind,id,body,updated) VALUES('run','r1','{"id":"r1","sessionId":"s1"}','2026-01-01T00:00:00Z')`,
+		`INSERT INTO events(id,run_id,body) VALUES('e1','r1','{"id":"e1","runId":"r1","type":"thinking","detail":"internal"}')`,
+		`INSERT INTO events(id,run_id,body) VALUES('e2','r1','{"id":"e2","runId":"r1","type":"tool_completed","title":"Read file"}')`,
+		`INSERT INTO events(id,run_id,body) VALUES('e3','r1','{"id":"e3","runId":"r1","type":"text","detail":"done"}')`,
+		`PRAGMA user_version=2`,
+	} {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+		t.Fatalf("expected user_version=3, got %d err=%v", version, err)
+	}
+	matches, err := filepath.Glob(dbPath + ".pre-v3-*.bak")
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected single pre-v3 backup, got %v err=%v", matches, err)
+	}
+	page, err := s.SessionEvents("s1", 0, 100)
+	if err != nil || len(page.Events) != 2 || page.Events[0]["type"] != "tool_completed" || page.Events[1]["type"] != "text" {
+		t.Fatalf("unexpected SessionEvents after migration: %+v err=%v", page, err)
+	}
+	act, err := s.Activity()
+	if err != nil || len(act) != 1 || act[0]["id"] != "e2" {
+		t.Fatalf("unexpected Activity after migration: %+v err=%v", act, err)
+	}
+}
+
+func BenchmarkEventQueries(b *testing.B) {
+	s, err := Open(filepath.Join(b.TempDir(), "bench-events.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	for i := 0; i < 20; i++ {
+		if err := s.Put("run", Doc{"id": fmt.Sprintf("r-%d", i), "sessionId": fmt.Sprintf("s-%d", i)}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 5000; i++ {
+		runID := fmt.Sprintf("r-%d", i%20)
+		sessionID := fmt.Sprintf("s-%d", i%20)
+		evType := "thinking"
+		if i%10 == 0 {
+			evType = "tool_completed"
+		} else if i%10 == 5 {
+			evType = "text"
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO events(id,run_id,type,session_id,body) VALUES(?,?,?,?,json_object('id',?,'runId',?,'type',?,'title','evt'))`,
+			fmt.Sprintf("ev-%d", i), runID, evType, sessionID, fmt.Sprintf("ev-%d", i), runID, evType,
+		); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("session_events", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			p, err := s.SessionEvents("s-0", 0, 200)
+			if err != nil || len(p.Events) == 0 {
+				b.Fatal(err, len(p.Events))
+			}
+		}
+	})
+	b.Run("activity", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			a, err := s.Activity()
+			if err != nil || len(a) == 0 {
+				b.Fatal(err, len(a))
+			}
+		}
+	})
+	b.Run("activity_since", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			p, err := s.ActivitySince(4000, 100)
+			if err != nil || len(p.Events) == 0 {
+				b.Fatal(err, len(p.Events))
+			}
+		}
+	})
 }

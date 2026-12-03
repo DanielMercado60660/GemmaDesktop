@@ -14,7 +14,7 @@ func TestMediaWorkerCancellationStopsOwnedProcess(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS sandbox")
 	}
-	if _, e := os.Stat("/opt/homebrew/bin/ffmpeg"); e != nil {
+	if _, e := ResolveMediaExecutable("ffmpeg"); e != nil {
 		t.Skip("ffmpeg unavailable")
 	}
 	root := t.TempDir()

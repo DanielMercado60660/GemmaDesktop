@@ -19,6 +19,9 @@ test("command help follows the selected executor without changing unrelated tool
   assert.match(docker, /Linux Docker image/);
   assert.match(docker, /may use subprocesses/);
   assert.doesNotMatch(docker, /subprocesses unsupported|macOS/);
+  const multi = capabilityToolDescription(command, "seatbelt-multiprocess");
+  assert.match(multi, /child processes allowed/);
+  assert.match(multi, /Network, credentials/);
   assert.equal(
     capabilityToolDescription(
       { name: "read_file", description: "Read source." },

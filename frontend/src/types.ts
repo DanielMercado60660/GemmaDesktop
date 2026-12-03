@@ -156,6 +156,7 @@ export interface Agent {
     repeatedFailureFeedback?: boolean;
     streamRepetitionGuard?: boolean;
     thinkingCycleGuard?: boolean;
+    thinkingBudgetGuard?: boolean;
     explorationReminder?: boolean;
     residentReadReuse?: boolean;
     duplicateResultProjection?: boolean;

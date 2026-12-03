@@ -164,10 +164,16 @@ func outputSuffix(s string, limit int) string {
 	return s
 }
 
-type Runner struct{}
+type Runner struct {
+	AllowSubprocesses bool
+}
 
-func NewRunner() *Runner { return &Runner{} }
-func (*Runner) Description() string {
+func NewRunner() *Runner             { return &Runner{} }
+func NewMultiProcessRunner() *Runner { return &Runner{AllowSubprocesses: true} }
+func (r *Runner) Description() string {
+	if r != nil && r.AllowSubprocesses {
+		return "macOS workspace multi-process sandbox; network and credentials denied; no host fallback"
+	}
 	return "macOS single-process sandbox; network and child processes denied; no host fallback"
 }
 
@@ -193,9 +199,19 @@ func policyNames(names ...string) string {
 }
 
 func sandboxProfile(readOnly, allowGit bool) string {
+	return sandboxProfileWithOptions(readOnly, allowGit, false)
+}
+
+func sandboxProfileWithOptions(readOnly, allowGit, allowFork bool) string {
 	writeRule := ""
 	if !readOnly {
 		writeRule = "(allow file-write* (subpath (param \"WORKSPACE\")))"
+	}
+	forkRule := ""
+	signalRule := "(allow signal (target self))"
+	if allowFork {
+		forkRule = "\n(allow process-fork)"
+		signalRule = "(allow signal (target same-sandbox))"
 	}
 	gitRule := "(deny file-read* (regex #\"(^|/)" + policyName(".git") + "(/|$)\"))"
 	if allowGit {
@@ -207,9 +223,9 @@ func sandboxProfile(readOnly, allowGit bool) string {
 (deny default)
 (import "dyld-support.sb")
 (allow syscall*)
-(allow mach-bootstrap)
+(allow mach-bootstrap)` + forkRule + `
 (allow process-exec)
-(allow signal (target self))
+` + signalRule + `
 (allow sysctl-read)
 (allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd") (global-name "com.apple.trustd.agent"))
 (allow file-read-metadata)
@@ -299,14 +315,19 @@ func (r *Runner) Prepare(ctx context.Context, req Request) (*exec.Cmd, func(), e
 	cleanup := func() { _ = os.RemoveAll(tmp) }
 	// This fixed launcher uses only shell builtins and then execs the reviewed
 	// argv. The limits survive exec and do not require a fork-capable wrapper.
-	profile := sandboxProfile(req.ReadOnly, req.AllowGitMetadata)
+	profile := sandboxProfileWithOptions(req.ReadOnly, req.AllowGitMetadata, r.AllowSubprocesses)
 	args := []string{"-D", "WORKSPACE=" + root, "-D", "PRIVATE_TMP=" + tmp, "-D", "EXECUTABLE=" + resolvedExecutable}
 	for i, p := range req.ProtectedPaths {
 		key := fmt.Sprintf("TASK_PROTECTED_%d", i)
 		args = append(args, "-D", key+"="+filepath.Join(root, p))
 		profile += fmt.Sprintf("\n(deny file-write* (subpath (param %q)) (literal (param %q)))\n", key, key)
 	}
-	args = append(args, "-p", profile, "/bin/sh", "-c", `set -e; ulimit -c 0; ulimit -t 120; ulimit -f 65536; ulimit -n 128; exec "$@"`, "gemma-exec", executable)
+	fdLimit := 128
+	if r.AllowSubprocesses {
+		fdLimit = 512
+	}
+	launcher := fmt.Sprintf(`set -e; ulimit -c 0; ulimit -t 120; ulimit -f 65536; ulimit -n %d; exec "$@"`, fdLimit)
+	args = append(args, "-p", profile, "/bin/sh", "-c", launcher, "gemma-exec", executable)
 	args = append(args, req.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
 	cmd.Dir = workingDirectory
@@ -357,11 +378,18 @@ func (r *Runner) Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stderr = stderr
 	start := time.Now()
 	err = cmd.Run()
-	// Fork is denied by the profile, so there are no workload descendants to
-	// reap after this process exits. Do not signal a potentially reused PGID.
+	// In multi-process mode, reap any lingering sandbox descendants in our PGID before removing PRIVATE_TMP.
+	// Single-process runs keep fork denied, so they never signal a potentially reused PGID.
+	if r.AllowSubprocesses && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	stdout, ot := out.Snapshot()
 	errout, et := stderr.Snapshot()
-	res := Result{Stdout: stdout, Stderr: errout, Truncated: ot || et, DurationMS: time.Since(start).Milliseconds(), WorkingDirectory: cmd.Dir, ReadOnly: req.ReadOnly, Environment: "macOS Seatbelt · single process · network denied"}
+	envLabel := "macOS Seatbelt · single process · network denied"
+	if r.AllowSubprocesses {
+		envLabel = "macOS Seatbelt · multi-process · network denied"
+	}
+	res := Result{Stdout: stdout, Stderr: errout, Truncated: ot || et, DurationMS: time.Since(start).Milliseconds(), WorkingDirectory: cmd.Dir, ReadOnly: req.ReadOnly, Environment: envLabel}
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
 		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {

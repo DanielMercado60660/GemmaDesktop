@@ -17,6 +17,8 @@ func (c *Core) executorForConfig(profile, image string, privatePaths ...[]string
 	switch profile {
 	case "", "restricted":
 		return execution.NewRunner(), nil
+	case "seatbelt-multiprocess":
+		return execution.NewMultiProcessRunner(), nil
 	case "docker":
 		if recovery, err := c.Store.Get("execution_state", "recovery"); err == nil && recovery["status"] == "blocked" {
 			return nil, errors.New("Docker execution awaits recovery: " + str(recovery, "error"))

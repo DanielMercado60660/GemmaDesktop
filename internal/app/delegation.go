@@ -15,7 +15,7 @@ func delegateTool() engine.ToolDefinition {
 }
 func readonlyTool(name string) bool {
 	switch name {
-	case "list_files", "read_file", "search_files", "git_status", "git_diff", "git_history", "git_branches", "git_file", "git_blame":
+	case "list_files", "read_file", "outline_file", "search_files", "git_status", "git_diff", "git_history", "git_branches", "git_file", "git_blame":
 		return true
 	}
 	return false

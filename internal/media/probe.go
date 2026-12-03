@@ -236,6 +236,65 @@ func extract(ctx context.Context, input, output string, m manifest) ([]string, e
 	return paths, nil
 }
 
+// normalizeClip transcodes an opt-in user clip inside the media sandbox into
+// bounded upright H.264/AAC CFR MP4 (max 1920x1080, 30 fps, yuv420p, <= 90s)
+// before the strict probe runs.
+func normalizeClip(ctx context.Context, input, outputDir, outputFile string) error {
+	args := []string{
+		"-hide_banner", "-nostdin", "-v", "error", "-max_alloc", "67108864",
+		"-protocol_whitelist", "file",
+		"-format_whitelist", "mov,mp4,matroska,webm",
+		"-codec_whitelist", "hevc,h264,vp9,av1,mpeg4,aac,mp3,opus,pcm_s16le",
+		"-enable_drefs", "0", "-use_absolute_path", "0", "-threads", "1",
+		"-i", input,
+		"-map", "0:v:0", "-map", "0:a:0?",
+		"-vf", "setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p",
+		"-fps_mode", "cfr", "-r", "30", "-t", "90", "-start_at_zero", "-avoid_negative_ts", "make_zero",
+		"-c:v", "libx264", "-bf", "0", "-preset", "veryfast", "-crf", "23",
+		"-c:a", "aac", "-movflags", "+faststart",
+		"-threads", "1", "-y", outputFile,
+	}
+	_, err := execution.RunMedia(ctx, execution.MediaRequest{
+		Program:       "ffmpeg",
+		Input:         input,
+		OutputDir:     outputDir,
+		Args:          args,
+		Timeout:       2 * time.Minute,
+		MaxOutput:     64 << 10,
+		MaxFileBlocks: 65536,
+	})
+	return err
+}
+
+func parseQualifiedMediaVersion(line, program string) error {
+	prefix := program + " version "
+	if !strings.HasPrefix(line, prefix) {
+		return fmt.Errorf("unqualified %s version: require >= 8.1", program)
+	}
+	rest := strings.TrimPrefix(line, prefix)
+	field := strings.Fields(rest)
+	if len(field) == 0 {
+		return fmt.Errorf("unqualified %s version: require >= 8.1", program)
+	}
+	ver := strings.SplitN(field[0], "-", 2)[0]
+	parts := strings.Split(ver, ".")
+	if len(parts) < 2 {
+		return fmt.Errorf("unqualified %s version: require >= 8.1", program)
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return fmt.Errorf("unqualified %s version: require >= 8.1", program)
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return fmt.Errorf("unqualified %s version: require >= 8.1", program)
+	}
+	if major < 8 || (major == 8 && minor < 1) {
+		return fmt.Errorf("unqualified %s version %s: require >= 8.1", program, field[0])
+	}
+	return nil
+}
+
 // Keep the executable identity alongside the fixed preprocessing version. The
 // version command itself runs under the same no-network/no-fork boundary.
 func extractorIdentity(ctx context.Context, program, input, output string) (string, error) {
@@ -244,10 +303,10 @@ func extractorIdentity(ctx context.Context, program, input, output string) (stri
 		return "", e
 	}
 	line := strings.SplitN(result.Stdout, "\n", 2)[0]
-	if !strings.HasPrefix(line, program+" version 8.1 ") {
-		return "", fmt.Errorf("unqualified %s version: require 8.1", program)
+	if err := parseQualifiedMediaVersion(line, program); err != nil {
+		return "", err
 	}
-	executable, e := filepath.EvalSymlinks(filepath.Join("/opt/homebrew/bin", program))
+	executable, e := execution.ResolveMediaExecutable(program)
 	if e != nil {
 		return "", e
 	}

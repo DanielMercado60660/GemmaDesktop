@@ -71,6 +71,18 @@ func main() {
 	window := native.Window.NewWithOptions(application.WebviewWindowOptions{Name: "main", Title: "Gemma Desktop", Width: 1500, Height: 980, MinWidth: 960, MinHeight: 640, URL: "/", BackgroundColour: application.NewRGB(9, 13, 20), DevToolsEnabled: false})
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { window.Hide(); e.Cancel() })
 	native.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) { window.Show() })
+	liveCh, unsubscribeLive := core.SubscribeLiveEvents()
+	go func() {
+		defer unsubscribeLive()
+		for {
+			select {
+			case <-core.Context().Done():
+				return
+			case ev := <-liveCh:
+				native.Event.Emit("gemma:live", ev)
+			}
+		}
+	}()
 	if e = native.Run(); e != nil {
 		log.Print(e)
 	}
@@ -123,6 +135,51 @@ func serveDev(core *app.Core, assets fs.FS, addr string) error {
 			return
 		}
 		json.NewEncoder(w).Encode(v)
+	})
+	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			http.Error(w, "GET required", 405)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin != "" && origin != "http://"+addr {
+			http.Error(w, "origin rejected", 403)
+			return
+		}
+		if r.Host != addr {
+			http.Error(w, "host rejected", 403)
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		ch, unsubscribe := core.SubscribeLiveEvents()
+		defer unsubscribe()
+		fmt.Fprint(w, ": connected\n\n")
+		flusher.Flush()
+		ping := time.NewTicker(20 * time.Second)
+		defer ping.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-core.Context().Done():
+				return
+			case ev := <-ch:
+				if b, err := json.Marshal(ev); err == nil {
+					fmt.Fprintf(w, "data: %s\n\n", b)
+					flusher.Flush()
+				}
+			case <-ping.C:
+				fmt.Fprint(w, ": ping\n\n")
+				flusher.Flush()
+			}
+		}
 	})
 	mux.Handle("/api/media/", core.VideoMediaHandler())
 	mux.Handle("/", secureAssets(http.FileServerFS(assets)))

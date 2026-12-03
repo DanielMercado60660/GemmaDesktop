@@ -31,6 +31,30 @@ func (s *Store) migrateV2() error {
 	return tx.Commit()
 }
 
+func (s *Store) migrateV3() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`ALTER TABLE events ADD COLUMN type TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE events ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`,
+		`UPDATE events SET type = COALESCE(json_extract(body,'$.type'),'')`,
+		`UPDATE events SET session_id = COALESCE(NULLIF(json_extract(body,'$.sessionId'),''), (SELECT COALESCE(json_extract(r.body,'$.sessionId'),'') FROM entities r WHERE r.kind='run' AND r.id=events.run_id), '')`,
+		`CREATE INDEX events_type_seq ON events(type,seq)`,
+		`CREATE INDEX events_session_seq ON events(session_id,seq)`,
+		`CREATE TRIGGER events_insert_cols AFTER INSERT ON events WHEN NEW.type = '' OR NEW.session_id = '' BEGIN UPDATE events SET type = CASE WHEN NEW.type != '' THEN NEW.type ELSE COALESCE(json_extract(NEW.body,'$.type'),'') END, session_id = CASE WHEN NEW.session_id != '' THEN NEW.session_id ELSE COALESCE(NULLIF(json_extract(NEW.body,'$.sessionId'),''), (SELECT COALESCE(json_extract(r.body,'$.sessionId'),'') FROM entities r WHERE r.kind='run' AND r.id=NEW.run_id), '') END WHERE seq = NEW.seq; END`,
+		`CREATE TRIGGER entities_run_insert_events AFTER INSERT ON entities WHEN NEW.kind='run' AND json_extract(NEW.body,'$.sessionId') IS NOT NULL BEGIN UPDATE events SET session_id = json_extract(NEW.body,'$.sessionId') WHERE run_id = NEW.id AND session_id = ''; END`,
+		`PRAGMA user_version=3`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // ListScoped filters before decoding JSON. The field is an allowlist, never SQL
 // supplied by a caller. This preserves chronological history without reading
 // unrelated conversation bodies.
@@ -148,7 +172,7 @@ func (s *Store) EntityChanges(after int64, limit int) (ChangePage, error) {
 		p.Resync = true
 		return p, nil
 	}
-	rows, err := tx.Query(`SELECT c.seq,c.kind,c.id,e.body FROM entity_changes c LEFT JOIN entities e ON e.kind=c.kind AND e.id=c.id AND e.kind IN ('workspace','session','run','agent','workflow','approval','settings') WHERE c.seq>? ORDER BY c.seq LIMIT ?`, after, limit+1)
+	rows, err := tx.Query(`SELECT c.seq,c.kind,c.id,CASE WHEN e.kind='artifact' THEN json_remove(e.body,'$.before','$.after') ELSE e.body END FROM entity_changes c LEFT JOIN entities e ON e.kind=c.kind AND e.id=c.id AND e.kind IN ('workspace','session','run','agent','workflow','approval','settings','artifact') WHERE c.seq>? ORDER BY c.seq LIMIT ?`, after, limit+1)
 	if err != nil {
 		return p, err
 	}
@@ -167,8 +191,8 @@ func (s *Store) EntityChanges(after int64, limit int) (ChangePage, error) {
 		n++
 		p.Cursor = c.Sequence
 		switch c.Kind {
-		case "workspace", "session", "run", "agent", "workflow", "approval", "settings":
-		case "artifact", "skill", "mcp", "experiment", "capability", "taskplan", "delegation":
+		case "workspace", "session", "run", "agent", "workflow", "approval", "settings", "artifact":
+		case "skill", "mcp", "experiment", "capability", "taskplan", "delegation":
 			p.Resync = true
 			continue
 		default:

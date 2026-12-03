@@ -2,13 +2,16 @@ package media
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"gemmadesktop.local/app/internal/inference"
 	"gemmadesktop.local/app/internal/store"
 	"gemmadesktop.local/app/internal/workspace"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,6 +223,10 @@ func newJob(workspaceID, clipID, kind string) Job {
 	return Job{ID: store.ID(), WorkspaceID: workspaceID, ClipID: clipID, Kind: kind, Status: "queued", Stage: kind, CreatedAt: store.Now()}
 }
 func (m *Manager) Import(workspaceID, path string) (StartResult, error) {
+	return m.ImportWithOptions(workspaceID, path, ImportOptions{})
+}
+
+func (m *Manager) ImportWithOptions(workspaceID, path string, opts ImportOptions) (StartResult, error) {
 	root, e := m.config.WorkspacePath(workspaceID)
 	if e != nil {
 		return StartResult{}, e
@@ -228,10 +235,14 @@ func (m *Manager) Import(workspaceID, path string) (StartResult, error) {
 	if e != nil {
 		return StartResult{}, e
 	}
-	if strings.ToLower(filepath.Ext(clean)) != ".mp4" {
+	ext := strings.ToLower(filepath.Ext(clean))
+	if ext != ".mp4" && (!opts.Normalize || (ext != ".mov" && ext != ".mkv" && ext != ".webm")) {
+		if opts.Normalize {
+			return StartResult{}, errors.New("select a workspace MP4, MOV, MKV, or WebM file")
+		}
 		return StartResult{}, errors.New("select a workspace MP4 file")
 	}
-	clip := Clip{ID: store.ID(), WorkspaceID: workspaceID, Name: filepath.Base(clean), Status: "importing", CreatedAt: store.Now()}
+	clip := Clip{ID: store.ID(), WorkspaceID: workspaceID, Name: filepath.Base(clean), Status: "importing", Normalized: opts.Normalize, CreatedAt: store.Now()}
 	job := newJob(workspaceID, clip.ID, "import")
 	return m.launch(job, func(tx *sql.Tx) error { return putDocument(tx, "clips", clip.ID, clip.WorkspaceID, "", clip) }, func(ctx context.Context, j *Job, _ *inference.Client) error {
 		if e := m.progress(j, "copying", 0, 1); e != nil {
@@ -283,6 +294,47 @@ func (m *Manager) Import(workspaceID, path string) (StartResult, error) {
 		clip.Bytes = source.Bytes
 		if e = m.saveClip(clip); e != nil {
 			return e
+		}
+		if opts.Normalize {
+			if e = m.progress(j, "normalizing", 0, 1); e != nil {
+				return e
+			}
+			normScratch, e := os.MkdirTemp(m.root, "normalize-")
+			if e != nil {
+				return e
+			}
+			defer os.RemoveAll(normScratch)
+			normOut := filepath.Join(normScratch, "normalized.mp4")
+			if e = normalizeClip(ctx, input, normScratch, normOut); e != nil {
+				return e
+			}
+			nf, e := os.Open(normOut)
+			if e != nil {
+				return e
+			}
+			h := sha256.New()
+			n, copyErr := io.Copy(h, io.LimitReader(nf, MaxSourceBytes+1))
+			nf.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if n <= 0 || n > MaxSourceBytes {
+				return errors.New("normalized clip exceeds source size limit")
+			}
+			if e = os.Chmod(input, 0600); e != nil {
+				return e
+			}
+			if e = os.Rename(normOut, input); e != nil {
+				return e
+			}
+			if e = os.Chmod(input, 0400); e != nil {
+				return e
+			}
+			clip.SHA256 = hex.EncodeToString(h.Sum(nil))
+			clip.Bytes = n
+			if e = m.saveClip(clip); e != nil {
+				return e
+			}
 		}
 		if e = m.progress(j, "probing", 0, 1); e != nil {
 			return e

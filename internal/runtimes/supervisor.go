@@ -33,6 +33,20 @@ func SandboxProfileDigest() string {
 	return hex.EncodeToString(sum[:])
 }
 
+func recommendedHotCacheFlag(memBytes int64) string {
+	const gib = int64(1 << 30)
+	switch {
+	case memBytes >= 64*gib:
+		return "8GB"
+	case memBytes >= 36*gib:
+		return "4GB"
+	case memBytes >= 24*gib:
+		return "2GB"
+	default:
+		return "0"
+	}
+}
+
 func (m *Manager) launch(ctx context.Context, manifest Manifest, model ModelManifest, request StartRequest, apiKey string, port int) (*exec.Cmd, error) {
 	stateDir := filepath.Join(m.root, "state", manifest.ID)
 	cacheDir := filepath.Join(m.root, "cache", manifest.ID)
@@ -54,7 +68,7 @@ func (m *Manager) launch(ctx context.Context, manifest Manifest, model ModelMani
 		if err := writeAtomic(filepath.Join(stateDir, "model_settings.json"), modelSettings); err != nil {
 			return nil, err
 		}
-		args = []string{"-I", "-B", "-m", "omlx.cli", "serve", "--base-path", stateDir, "--model-dir", modelRoot, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--headless", "--no-hf-cache", "--max-concurrent-requests", "1", "--memory-guard", "safe", "--paged-ssd-cache-dir", cacheDir, "--paged-ssd-cache-max-size", "10GB", "--hot-cache-max-size", "0", "--sse-keepalive-mode", "comment", "--log-level", "warning"}
+		args = []string{"-I", "-B", "-m", "omlx.cli", "serve", "--base-path", stateDir, "--model-dir", modelRoot, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--headless", "--no-hf-cache", "--max-concurrent-requests", "1", "--memory-guard", "safe", "--paged-ssd-cache-dir", cacheDir, "--paged-ssd-cache-max-size", "10GB", "--hot-cache-max-size", recommendedHotCacheFlag(platformMemoryBytes()), "--sse-keepalive-mode", "comment", "--log-level", "warning"}
 	} else {
 		args = []string{"--model", modelPath, "--serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--ctx-size", strconv.Itoa(request.ContextTokens), "--max-concurrent", "1", "--api-key-env", "GEMMA_RUNTIME_API_KEY", "--api-key-strict", "--no-plugins", "--no-drafter", "--no-mtp", "--prefix-cache-disk", "off", "--log-file", filepath.Join(stateDir, "server.log"), "--log-level", "warn"}
 		if manifest.SandboxProfileSHA256 != SandboxProfileDigest() {
@@ -160,14 +174,14 @@ func (m *Manager) start(ctx context.Context, request StartRequest, mode startMod
 	if err := m.preflightDisk(0); err != nil {
 		return fail(err)
 	}
-	if err := verifyInventory(ctx, filepath.Join(m.root, "runtimes", manifest.ID), manifest.Files); err != nil {
+	if err := verifyInventoryWithReceipt(ctx, filepath.Join(m.root, "runtimes", manifest.ID), manifest.Files, installed.FileStats); err != nil {
 		return fail(err)
 	}
 	modelFiles := make([]File, len(model.Files))
 	for i, file := range model.Files {
 		modelFiles[i] = file.File
 	}
-	if err := verifyInventory(ctx, filepath.Join(m.root, "models", model.ID, model.ServeName), modelFiles); err != nil {
+	if err := verifyInventoryWithReceipt(ctx, filepath.Join(m.root, "models", model.ID, model.ServeName), modelFiles, modelInstalled.FileStats); err != nil {
 		return fail(err)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -154,5 +155,75 @@ func TestPullMustFinishSuccessfully(t *testing.T) {
 	c, _ := NewClient(srv.URL)
 	if err := c.Pull(t.Context(), "test", nil); !errors.Is(err, ErrIncompleteStream) {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestInspectModelAndWithVerifiedModelSkipDuplicateShow(t *testing.T) {
+	var showCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/show":
+			showCalls.Add(1)
+			fmt.Fprint(w, `{"capabilities":["completion","tools","thinking"],"template":"tmpl"}`)
+		case "/api/tags":
+			fmt.Fprint(w, `{"models":[{"name":"fixture:latest","digest":"sha256:`+strings.Repeat("a", 64)+`"}]}`)
+		case "/api/chat":
+			fmt.Fprintln(w, `{"message":{"content":"hello"},"done":false}`)
+			fmt.Fprintln(w, `{"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":5}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, info, err := c.InspectModel(t.Context(), "fixture:latest", "completion")
+	if err != nil || model.Name != "fixture:latest" || len(info.Capabilities) != 3 {
+		t.Fatalf("InspectModel: model=%+v info=%+v err=%v", model, info, err)
+	}
+	var receipt ChatChunk
+	ctx := WithVerifiedModel(t.Context(), c.BaseURL(), "fixture:latest")
+	err = c.Chat(ctx, ChatRequest{Model: "fixture:latest", Messages: []Message{{Role: "user", Content: "hi"}}}, nil, func(ch ChatChunk) {
+		receipt = ch
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if showCalls.Load() != 1 || !receipt.TokenCountsPresent || receipt.PromptEvalCount != 12 || receipt.EvalCount != 5 {
+		t.Fatalf("showCalls=%d receipt=%+v", showCalls.Load(), receipt)
+	}
+}
+
+func BenchmarkScanChatChunks(b *testing.B) {
+	var lines strings.Builder
+	for i := 0; i < 200; i++ {
+		lines.WriteString(`{"model":"gemma4:26b","message":{"role":"assistant","content":"token "},"done":false}` + "\n")
+	}
+	lines.WriteString(`{"model":"gemma4:26b","done":true,"done_reason":"stop","prompt_eval_count":512,"eval_count":200}` + "\n")
+	payload := lines.String()
+	b.ReportAllocs()
+	for b.Loop() {
+		err := scanJSON(b.Context(), strings.NewReader(payload), func(line []byte) error {
+			var envelope struct {
+				ChatChunk
+				Prompt *int `json:"prompt_eval_count"`
+				Output *int `json:"eval_count"`
+			}
+			if err := json.Unmarshal(line, &envelope); err != nil {
+				return err
+			}
+			if envelope.Prompt != nil {
+				envelope.ChatChunk.Metrics.PromptEvalCount = *envelope.Prompt
+			}
+			if envelope.Output != nil {
+				envelope.ChatChunk.Metrics.EvalCount = *envelope.Output
+			}
+			return nil
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
 	}
 }

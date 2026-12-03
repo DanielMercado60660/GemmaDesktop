@@ -98,10 +98,19 @@ type Job struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
+type FileStatReceipt struct {
+	Size            int64  `json:"size"`
+	Mode            uint32 `json:"mode"`
+	ModTimeUnixNano int64  `json:"modTimeUnixNano"`
+	Dev             uint64 `json:"dev,omitempty"`
+	Ino             uint64 `json:"ino,omitempty"`
+}
+
 type Installed struct {
-	ID             string    `json:"id"`
-	ManifestDigest string    `json:"manifestDigest"`
-	InstalledAt    time.Time `json:"installedAt"`
+	ID             string                     `json:"id"`
+	ManifestDigest string                     `json:"manifestDigest"`
+	InstalledAt    time.Time                  `json:"installedAt"`
+	FileStats      map[string]FileStatReceipt `json:"fileStats,omitempty"`
 }
 
 type Selection struct {

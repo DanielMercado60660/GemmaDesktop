@@ -26,9 +26,9 @@ func (s *Store) SessionEvents(sessionID string, after int64, limit int) (EventPa
 		limit = 2000
 	}
 	rows, err := s.db.Query(`SELECT e.seq,e.body FROM events e
-		JOIN entities r ON r.kind='run' AND r.id=e.run_id
-		WHERE json_extract(r.body,'$.sessionId')=? AND e.seq>?
-		AND json_extract(e.body,'$.type') NOT IN ('adk_event','thinking','generation_metrics','token_accounting','context_prepared')
+		WHERE e.session_id=? AND e.seq>?
+		AND e.type NOT IN ('adk_event','thinking','generation_metrics','token_accounting','context_prepared')
+		AND EXISTS (SELECT 1 FROM entities r WHERE r.kind='run' AND r.id=e.run_id)
 		ORDER BY e.seq LIMIT ?`, sessionID, after, limit+1)
 	if err != nil {
 		return p, err
@@ -67,7 +67,7 @@ func (s *Store) ActivitySince(after int64, limit int) (EventPage, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT seq,body FROM events WHERE seq>? AND json_extract(body,'$.type') NOT IN ('adk_event','thinking','text','generation_metrics','token_accounting','context_prepared') ORDER BY seq LIMIT ?`, after, limit+1)
+	rows, err := s.db.Query(`SELECT seq,body FROM events WHERE seq>? AND type NOT IN ('adk_event','thinking','text','generation_metrics','token_accounting','context_prepared') ORDER BY seq LIMIT ?`, after, limit+1)
 	if err != nil {
 		return p, err
 	}
@@ -103,7 +103,7 @@ func (s *Store) ActivitySince(after int64, limit int) (EventPage, error) {
 // available through SessionEvents; raw metrics stay in the audit journal.
 func (s *Store) Activity() ([]Doc, error) {
 	rows, err := s.db.Query(`SELECT seq,body FROM events
-		WHERE json_extract(body,'$.type') NOT IN ('adk_event','thinking','text','generation_metrics','token_accounting','context_prepared')
+		WHERE type NOT IN ('adk_event','thinking','text','generation_metrics','token_accounting','context_prepared')
 		ORDER BY seq DESC LIMIT 500`)
 	if err != nil {
 		return nil, err

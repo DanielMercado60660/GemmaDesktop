@@ -14,12 +14,28 @@ import (
 )
 
 type MediaRequest struct {
-	Program   string
-	Input     string
-	OutputDir string
-	Args      []string
-	Timeout   time.Duration
-	MaxOutput int
+	Program       string
+	Input         string
+	OutputDir     string
+	Args          []string
+	Timeout       time.Duration
+	MaxOutput     int
+	MaxFileBlocks int
+}
+
+// ResolveMediaExecutable finds ffmpeg or ffprobe on SafePATH and resolves symlinks.
+func ResolveMediaExecutable(program string) (string, error) {
+	if program != "ffmpeg" && program != "ffprobe" {
+		return "", errors.New("unsupported media executable")
+	}
+	for _, dir := range filepath.SplitList(SafePATH) {
+		candidate := filepath.Join(dir, program)
+		st, err := os.Stat(candidate)
+		if err == nil && st.Mode().IsRegular() && st.Mode()&0111 != 0 {
+			return filepath.EvalSymlinks(candidate)
+		}
+	}
+	return "", fmt.Errorf("%s was not found on the controlled PATH", program)
 }
 
 // RunMedia is a host-owned media worker, not an agent command capability. Its
@@ -29,10 +45,7 @@ func RunMedia(ctx context.Context, req MediaRequest) (Result, error) {
 	if runtime.GOOS != "darwin" {
 		return Result{}, ErrUnavailable
 	}
-	if req.Program != "ffmpeg" && req.Program != "ffprobe" {
-		return Result{}, errors.New("unsupported media executable")
-	}
-	executable, err := filepath.EvalSymlinks(filepath.Join("/opt/homebrew/bin", req.Program))
+	executable, err := ResolveMediaExecutable(req.Program)
 	if err != nil {
 		return Result{}, err
 	}
@@ -67,8 +80,16 @@ func RunMedia(ctx context.Context, req MediaRequest) (Result, error) {
 	}
 	defer os.RemoveAll(tmp)
 	tmp, _ = filepath.EvalSymlinks(tmp)
+	maxBlocks := req.MaxFileBlocks
+	if maxBlocks <= 0 {
+		maxBlocks = 2048
+	}
+	if maxBlocks > 131072 {
+		maxBlocks = 131072
+	}
 	profile := sandboxProfile(true, false) + "\n(allow file-read* (literal (param \"MEDIA_INPUT\")))\n(allow file-write* (subpath (param \"MEDIA_OUTPUT\")))\n"
-	args := []string{"-D", "WORKSPACE=" + output, "-D", "PRIVATE_TMP=" + tmp, "-D", "EXECUTABLE=" + executable, "-D", "MEDIA_INPUT=" + input, "-D", "MEDIA_OUTPUT=" + output, "-p", profile, "/bin/sh", "-c", `set -e; ulimit -c 0; ulimit -t 120; ulimit -f 2048; ulimit -n 128; exec "$@"`, "gemma-media", executable}
+	launcher := fmt.Sprintf("set -e; ulimit -c 0; ulimit -t 120; ulimit -f %d; ulimit -n 128; exec \"$@\"", maxBlocks)
+	args := []string{"-D", "WORKSPACE=" + output, "-D", "PRIVATE_TMP=" + tmp, "-D", "EXECUTABLE=" + executable, "-D", "MEDIA_INPUT=" + input, "-D", "MEDIA_OUTPUT=" + output, "-p", profile, "/bin/sh", "-c", launcher, "gemma-media", executable}
 	args = append(args, req.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
 	cmd.Dir = output

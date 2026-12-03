@@ -145,11 +145,12 @@ type OutputFormat struct {
 }
 
 type CompletionRequest struct {
-	Model    string             `json:"model"`
-	Messages []Message          `json:"messages"`
-	Tools    []ToolDefinition   `json:"tools,omitempty"`
-	Controls GenerationControls `json:"controls"`
-	Format   OutputFormat       `json:"format,omitempty"`
+	Model     string             `json:"model"`
+	Messages  []Message          `json:"messages"`
+	Tools     []ToolDefinition   `json:"tools,omitempty"`
+	Controls  GenerationControls `json:"controls"`
+	Format    OutputFormat       `json:"format,omitempty"`
+	KeepAlive any                `json:"keep_alive,omitempty"`
 }
 
 // Generate emits content/thought deltas and complete validated tool calls only.
@@ -166,10 +167,42 @@ func (c *Client) Descriptor() BackendDescriptor {
 	return BackendDescriptor{Provider: ProviderOllama}
 }
 
-func (c *Client) ResolveModel(ctx context.Context, name string) (CompletionModel, error) {
-	identity, err := c.ModelIdentity(ctx, name, "completion")
+// InspectModel performs one local metadata pass (/api/show and /api/tags) and
+// returns both the resolved CompletionModel and raw ModelInfo.
+func (c *Client) InspectModel(ctx context.Context, name string, requiredCapabilities ...string) (CompletionModel, ModelInfo, error) {
+	if err := validName(name); err != nil {
+		return CompletionModel{}, ModelInfo{}, err
+	}
+	info, err := c.localInfo(ctx, name)
 	if err != nil {
-		return CompletionModel{}, err
+		return CompletionModel{}, ModelInfo{}, err
+	}
+	if err := ValidateCapabilities(info, requiredCapabilities...); err != nil {
+		return CompletionModel{}, ModelInfo{}, err
+	}
+	models, err := c.Models(ctx)
+	if err != nil {
+		return CompletionModel{}, ModelInfo{}, err
+	}
+	var identity ModelIdentity
+	found := false
+	for _, entry := range models {
+		if canonicalModelName(entry.Name) != canonicalModelName(name) && (entry.Model == "" || canonicalModelName(entry.Model) != canonicalModelName(name)) {
+			continue
+		}
+		if entry.RemoteHost != "" || entry.RemoteModel != "" || IsRemoteName(entry.Name) || IsRemoteName(entry.Model) {
+			return CompletionModel{}, ModelInfo{}, ErrRemoteModel
+		}
+		digest, err := normalizedDigest(entry.Digest)
+		if err != nil {
+			return CompletionModel{}, ModelInfo{}, err
+		}
+		identity = ModelIdentity{Name: entry.Name, Digest: digest, Capabilities: append([]string(nil), info.Capabilities...)}
+		found = true
+		break
+	}
+	if !found {
+		return CompletionModel{}, ModelInfo{}, fmt.Errorf("model %q is not installed locally; download it explicitly before indexing", name)
 	}
 	model := CompletionModel{Name: identity.Name, ArtifactDigest: identity.Digest}
 	model.CapabilityClaims = map[string]CapabilityClaim{}
@@ -189,7 +222,12 @@ func (c *Client) ResolveModel(ctx context.Context, name string) (CompletionModel
 			model.Capabilities.Vision = true
 		}
 	}
-	return model, nil
+	return model, info, nil
+}
+
+func (c *Client) ResolveModel(ctx context.Context, name string) (CompletionModel, error) {
+	model, _, err := c.InspectModel(ctx, name, "completion")
+	return model, err
 }
 
 func (c *Client) Generate(ctx context.Context, req CompletionRequest, emit func(ChatChunk) error, observe ...func(ChatChunk)) error {
@@ -224,7 +262,7 @@ func (r CompletionRequest) ollamaRequest() (ChatRequest, error) {
 	if err := r.Controls.validate(); err != nil {
 		return ChatRequest{}, err
 	}
-	q := ChatRequest{Model: r.Model, Messages: r.Messages, Tools: r.Tools, Stream: true, Options: map[string]any{}}
+	q := ChatRequest{Model: r.Model, Messages: r.Messages, Tools: r.Tools, Stream: true, KeepAlive: r.KeepAlive, Options: map[string]any{}}
 	if r.Controls.ContextTokens > 0 {
 		q.Options["num_ctx"] = r.Controls.ContextTokens
 	}
@@ -259,7 +297,7 @@ func (r CompletionRequest) ollamaRequest() (ChatRequest, error) {
 // CompletionFromChat is the temporary engine migration seam. Reject unknown
 // options instead of dropping a caller's requested generation control.
 func CompletionFromChat(q ChatRequest) (CompletionRequest, error) {
-	r := CompletionRequest{Model: q.Model, Messages: q.Messages, Tools: q.Tools}
+	r := CompletionRequest{Model: q.Model, Messages: q.Messages, Tools: q.Tools, KeepAlive: q.KeepAlive}
 	for key, value := range q.Options {
 		b, err := json.Marshal(value)
 		if err != nil {

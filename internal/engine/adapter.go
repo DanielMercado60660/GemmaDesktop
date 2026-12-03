@@ -58,7 +58,8 @@ type incompleteResponseError struct {
 	lengthLimit bool
 	// thinkingCycle is set only after a callback-owned interruption returns
 	// cleanly from the backend; runtime cleanup/cancellation failures bypass it.
-	thinkingCycle bool
+	thinkingCycle  bool
+	thinkingBudget bool
 }
 
 func (e *incompleteResponseError) Error() string {
@@ -91,6 +92,7 @@ func (m *ollamaModel) Name() string { return m.request.Model }
 const emptyGenerationFeedback = "\n\nHost protocol feedback: The preceding generation returned no visible answer and no usable tool call. Produce either a complete answer or a valid tool call whose arguments satisfy the supplied JSON schema. This feedback does not authorize actions, expand scope, or approve execution. Preserve prior observations; do not repeat completed tool actions merely because of this retry."
 const lengthGenerationFeedback = "\n\nHost protocol feedback: Your previous generation reached the output length limit before producing a complete answer or tool call, so it was discarded. Keep any reasoning brief. Do not work through many rows, calculations or items in your reasoning; when a tool can do it, write a short script and run it (use python3 -c if the user asked you not to create files), or write the result to a file in steps. Respond now with exactly one tool call, or a short final answer. This feedback does not authorize actions or expand scope."
 const thinkingCycleFeedback = "\n\nHost protocol feedback: The previous generation repeated the same thinking block and was interrupted. Its unfinished answer and tool proposals were discarded. Use the observations already available to produce one concise valid next action or a short answer. Preserve all user constraints and permissions; do not repeat completed tool actions or assume an unfinished proposal executed."
+const thinkingBudgetFeedback = "\n\nHost protocol feedback: Your previous generation spent too much of its output budget in reasoning without producing a visible answer or tool call, so it was interrupted and discarded. Keep reasoning brief and respond now with one concise tool call or a short final answer. This feedback does not authorize actions or expand scope."
 
 // Gemma 4 through Ollama can return two empty turns (its tool-call parser
 // yields nothing) or two length stops in a row, so one retry is not enough.
@@ -103,6 +105,7 @@ const deadlineReportFeedback = "\n\nHost deadline notice: this run has entered i
 func (m *ollamaModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		current := req
+		forceThinkingOff := false
 		var discarded *inference.Metrics
 		for attempt := 0; attempt <= maxGenerationRetries; attempt++ {
 			retry := false
@@ -124,7 +127,7 @@ func (m *ollamaModel) GenerateContent(ctx context.Context, req *model.LLMRequest
 				}
 			}
 			if limit == nil {
-				for response, err := range m.generateAttempt(ctx, current, stream, attempt+1, false) {
+				for response, err := range m.generateAttemptWithThinking(ctx, current, stream, attempt+1, false, forceThinkingOff) {
 					if err != nil {
 						var incomplete *incompleteResponseError
 						empty := errors.Is(err, ErrEmptyResponse)
@@ -132,7 +135,7 @@ func (m *ollamaModel) GenerateContent(ctx context.Context, req *model.LLMRequest
 							limit = err
 							break
 						}
-						if attempt < maxGenerationRetries && m.outputTokenLimit == 0 && errors.As(err, &incomplete) && (empty || incomplete.lengthLimit || incomplete.thinkingCycle) {
+						if attempt < maxGenerationRetries && m.outputTokenLimit == 0 && errors.As(err, &incomplete) && (empty || incomplete.lengthLimit || incomplete.thinkingCycle || incomplete.thinkingBudget) {
 							usage := incomplete.usage
 							if discarded != nil {
 								usage = addGenerationUsage(*discarded, usage)
@@ -162,6 +165,12 @@ func (m *ollamaModel) GenerateContent(ctx context.Context, req *model.LLMRequest
 							}
 							if incomplete.thinkingCycle {
 								title, detail, reason, feedback = "Retrying interrupted thinking", "The experimental guard interrupted an exact thinking cycle and discarded the unfinished generation.", "thinking_cycle", thinkingCycleFeedback
+							}
+							if incomplete.thinkingBudget {
+								title, detail, reason, feedback = "Retrying overlong thinking", "The experimental guard interrupted excessive thinking before visible output and discarded the unfinished generation.", "thinking_budget", thinkingBudgetFeedback
+								if attempt >= 1 {
+									forceThinkingOff = true
+								}
 							}
 							if attempt > 0 {
 								feedback += secondRetryFeedback
@@ -224,7 +233,7 @@ func (m *ollamaModel) reportStatus(ctx context.Context, req *model.LLMRequest, s
 		m.budget.mu.Unlock()
 		m.emit(Event{Type: "budget_report", Title: title, NodeID: m.request.NodeID, Detail: "One final generation without tools will report observed status; the run still ends as a budget failure.", Data: data})
 	}
-	for response, err := range m.generateAttempt(ctx, requestWithFeedback(req, feedback), stream, 1, true) {
+	for response, err := range m.generateAttemptWithThinking(ctx, requestWithFeedback(req, feedback), stream, 1, true, false) {
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				yield(nil, fmt.Errorf("%w; the status report was interrupted: %w", limit, ctxErr))
@@ -310,6 +319,10 @@ func addGenerationUsage(a, b inference.Metrics) inference.Metrics {
 // tools-free status generation after the budget check failed: it is counted
 // like any call, so steps and usage stay complete, but is not refused by it.
 func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest, stream bool, attempt int, report bool) iter.Seq2[*model.LLMResponse, error] {
+	return m.generateAttemptWithThinking(ctx, req, stream, attempt, report, false)
+}
+
+func (m *ollamaModel) generateAttemptWithThinking(ctx context.Context, req *model.LLMRequest, stream bool, attempt int, report, forceThinkingOff bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		if err := ctx.Err(); err != nil {
 			yield(nil, err)
@@ -328,7 +341,11 @@ func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest
 		if m.emit != nil {
 			m.emit(Event{Type: "status", Title: "Generating", NodeID: m.request.NodeID, Data: map[string]any{"step": step, "model": m.Name()}})
 		}
-		chat, err := toOllama(req, m.request)
+		reqSettings := m.request
+		if forceThinkingOff {
+			reqSettings.Think = false
+		}
+		chat, err := toOllama(req, reqSettings)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -368,6 +385,10 @@ func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest
 		var contentGuard, thinkingGuard proseRepetitionGuard
 		var cycleGuard thinkingCycleGuard
 		var cycleStop *thinkingCycleStop
+		var budgetStop *thinkingBudgetStop
+		thinkingRunes := 0
+		chatMaxTokens, _ := chat.Options["num_predict"].(int)
+		thinkingBudgetLimit := thinkingBudgetLimitChars(chatMaxTokens)
 		attemptStarted := time.Now()
 		var calls []inference.ToolCall
 		dropped := 0
@@ -400,9 +421,15 @@ func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest
 			yield(nil, err)
 			return
 		}
+		if m.outputTokenLimit == 0 && m.client.Descriptor().Provider == inference.ProviderOllama {
+			completion.KeepAlive = "15m"
+		}
 		err = m.client.Generate(ctx, completion, func(chunk inference.ChatChunk) error {
 			if cycleStop != nil {
 				return cycleStop
+			}
+			if budgetStop != nil {
+				return budgetStop
 			}
 			if m.request.HarnessMechanisms.StreamRepetitionGuard && m.outputTokenLimit == 0 {
 				if err := contentGuard.Add(chunk.Message.Content); err != nil {
@@ -427,6 +454,9 @@ func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest
 			}
 			if chunk.Message.Thinking != "" {
 				thinking.WriteString(chunk.Message.Thinking)
+				if m.request.HarnessMechanisms.ThinkingBudgetGuard && m.outputTokenLimit == 0 && !report {
+					thinkingRunes += utf8.RuneCountInString(chunk.Message.Thinking)
+				}
 				if stream && !yield(&model.LLMResponse{Partial: true, Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{{Text: chunk.Message.Thinking, Thought: true}}}}, nil) {
 					return stopped
 				}
@@ -466,6 +496,15 @@ func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest
 					cycleStop = &thinkingCycleStop{match: *match}
 					return cycleStop
 				}
+			}
+			if m.request.HarnessMechanisms.ThinkingBudgetGuard && m.outputTokenLimit == 0 && !report && text.Len() == 0 && len(calls) == 0 && thinkingRunes > thinkingBudgetLimit {
+				budgetStop = &thinkingBudgetStop{match: thinkingBudgetMatch{
+					Version:          thinkingBudgetVersion,
+					ThinkingChars:    thinkingRunes,
+					LimitChars:       thinkingBudgetLimit,
+					OutputTokenLimit: chatMaxTokens,
+				}}
+				return budgetStop
 			}
 			return nil
 		}, func(receipt inference.ChatChunk) {
@@ -510,6 +549,35 @@ func (m *ollamaModel) generateAttempt(ctx context.Context, req *model.LLMRequest
 			// a backend that ignored the callback's stop request.
 			if err == nil {
 				err = errors.New("backend ignored the thinking-cycle interruption")
+			}
+		}
+		if budgetStop != nil {
+			clean := err == budgetStop && ctx.Err() == nil
+			if m.emit != nil {
+				m.emit(Event{Type: "thinking_budget_interrupted", Title: "Overlong thinking interrupted", NodeID: m.request.NodeID, Detail: "The experimental thinking-budget guard interrupted excessive reasoning before visible output; no proposed tools from this attempt executed.", Data: map[string]any{
+					"model": m.Name(), "step": step, "attempt": attempt, "guard": budgetStop.match,
+					"elapsedMs": time.Since(attemptStarted).Milliseconds(), "backend": m.client.Descriptor(),
+					"cleanInterruption": clean, "terminalReceipt": terminal, "tokenCountsPresent": measured,
+					"thinkingBytesObserved": thinking.Len(), "thinkingCharactersObserved": thinkingRunes,
+				}})
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				yield(nil, ctxErr)
+				return
+			}
+			if clean {
+				m.budget.mu.Lock()
+				exhausted := m.budget.OutputBytes >= m.budget.MaxOutputBytes
+				m.budget.mu.Unlock()
+				if exhausted {
+					yield(nil, fmt.Errorf("%w: no output allowance remains after thinking-budget interruption", ErrBudgetExceeded))
+					return
+				}
+				yield(nil, &incompleteResponseError{usage: metric, cause: budgetStop, thinkingBudget: true})
+				return
+			}
+			if err == nil {
+				err = errors.New("backend ignored the thinking-budget interruption")
 			}
 		}
 		if err != nil {

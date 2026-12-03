@@ -310,6 +310,12 @@ func (c *Core) startRun(p Doc, workflowID string) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	if imgs := manifest.EncodedImages(); len(imgs) > 0 {
+		if !runtimeBindingSupportsVision(snapshot["runtimeBinding"]) {
+			return nil, errors.New("selected model does not advertise vision support for image attachments")
+		}
+		req.Images = imgs
+	}
 	req.ContextSources = manifest.Sources
 	if focus != nil {
 		source, err := focusedContextSource(focus)
@@ -449,12 +455,13 @@ func (c *Core) cancelRun(id string) (any, error) {
 }
 func (c *Core) executeRun(ctx context.Context, run, snapshot Doc, req engine.Request) {
 	bound, bindErr := c.completionForSnapshot(ctx, snapshot)
+	id := str(run, "id")
+	defer c.clearRunApprovalScopes(id)
 	if bindErr != nil {
 		c.finishRun(run, engine.Result{}, bindErr)
 		return
 	}
 	ctx = bound
-	id := str(run, "id")
 	w := obj(snapshot["workspace"])
 	deadline := req.Deadline
 	if deadline.IsZero() {
@@ -465,18 +472,23 @@ func (c *Core) executeRun(ctx context.Context, run, snapshot Doc, req engine.Req
 	var fatal error
 	var fatalMu sync.Mutex
 	journal := newDisplayJournal(func(ev engine.Event) {
-		d := obj(ev)
-		d["runId"] = id
+		d := eventDoc(id, ev)
 		if _, e := c.Store.Event(d); e != nil {
 			fatalMu.Lock()
 			fatal = e
 			fatalMu.Unlock()
 			cancel()
+			return
 		}
+		c.publishLiveEvent(LiveEvent{Type: ev.Type, RunID: id})
 	})
 	defer journal.Close()
 	guidanceRegistry := &guidanceRegistry{}
-	emit := func(event engine.Event) { guidanceRegistry.observe(event); journal.Emit(event) }
+	emit := func(event engine.Event) {
+		guidanceRegistry.observe(event)
+		journal.Emit(event)
+		c.publishLiveEvent(LiveEvent{Type: event.Type, RunID: id})
+	}
 	if _, e := c.Store.Update("run", id, func(r Doc) error { r["status"] = "running"; return nil }); e != nil {
 		return
 	}
@@ -902,6 +914,26 @@ func toolResultWithReceipt(result tools.Result, receiptID string, err error) eng
 	data["receiptId"] = receiptID
 	return engine.ToolResult{Content: content, Data: data, IsError: err != nil}
 }
+func eventDoc(runID string, ev engine.Event) Doc {
+	d := Doc{
+		"runId": runID,
+		"type":  ev.Type,
+		"title": ev.Title,
+	}
+	if ev.Detail != "" {
+		d["detail"] = ev.Detail
+	}
+	if ev.NodeID != "" {
+		d["nodeId"] = ev.NodeID
+	}
+	if ev.Tool != "" {
+		d["tool"] = ev.Tool
+	}
+	if ev.Data != nil {
+		d["data"] = ev.Data
+	}
+	return d
+}
 func (c *Core) finishRun(run Doc, result engine.Result, err error) {
 	id := str(run, "id")
 	if result.Incomplete && err == nil {
@@ -944,6 +976,7 @@ func (c *Core) finishRun(run Doc, result engine.Result, err error) {
 	if e == nil {
 		_ = c.Emit(id, "run_completed", detail, "", Doc{"status": status, "steps": result.Steps, "usage": result.Usage, "incomplete": result.Incomplete})
 	}
+	c.publishLiveEvent(LiveEvent{Type: "run_updated", RunID: id})
 }
 func (c *Core) saveWorkflow(p Doc) (any, error) {
 	p = clone(p)

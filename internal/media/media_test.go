@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gemmadesktop.local/app/internal/execution"
 	"gemmadesktop.local/app/internal/inference"
 	"gemmadesktop.local/app/internal/store"
 	"net/http"
@@ -24,13 +25,14 @@ func fixtureClip(t *testing.T, dir string) string {
 	if runtime.GOOS != "darwin" {
 		t.Skip("qualified media sandbox requires macOS")
 	}
-	if _, e := os.Stat("/opt/homebrew/bin/ffmpeg"); e != nil {
+	ffmpeg, e := execution.ResolveMediaExecutable("ffmpeg")
+	if e != nil {
 		t.Skip("ffmpeg not installed")
 	}
 	path := filepath.Join(dir, "fixture.mp4")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/opt/homebrew/bin/ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=3", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-an", "-y", path)
+	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=3", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-an", "-y", path)
 	if out, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("fixture encode: %v %s", e, out)
 	}
@@ -333,7 +335,11 @@ func TestVideoWithAudioTrackImportsAsVisualOnly(t *testing.T) {
 	output := filepath.Join(workspace, "audio.mp4")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "/opt/homebrew/bin/ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-i", original, "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "copy", "-c:a", "aac", "-shortest", "-y", output)
+	ffmpeg, e := execution.ResolveMediaExecutable("ffmpeg")
+	if e != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	command := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-i", original, "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "copy", "-c:a", "aac", "-shortest", "-y", output)
 	if data, e := command.CombinedOutput(); e != nil {
 		t.Fatalf("audio fixture: %v %s", e, data)
 	}
@@ -422,5 +428,79 @@ func TestFailedImportRemovesUnusablePrivateCopy(t *testing.T) {
 		t.Fatalf("failed import leaked its private copy in %s: %v", dir, names)
 	} else if !errors.Is(e, os.ErrNotExist) {
 		t.Fatal(e)
+	}
+}
+
+func TestMediaVersionQualification(t *testing.T) {
+	for _, valid := range []string{
+		"ffprobe version 8.1 Copyright (c) 2007-2026",
+		"ffprobe version 8.1.3-homebrew Copyright",
+		"ffmpeg version 9.0.2 Copyright (c) 2000-2026",
+		"ffmpeg version 10.0 Copyright",
+	} {
+		program := "ffprobe"
+		if strings.HasPrefix(valid, "ffmpeg") {
+			program = "ffmpeg"
+		}
+		if err := parseQualifiedMediaVersion(valid, program); err != nil {
+			t.Fatalf("qualified version rejected (%q): %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"ffprobe version 8.0 Copyright",
+		"ffprobe version 7.1.1 Copyright",
+		"ffmpeg version 8.0.9 Copyright",
+		"ffprobe version invalid Copyright",
+		"ffmpeg version 8.1 Copyright", // wrong program when checking ffprobe
+		"",
+	} {
+		if err := parseQualifiedMediaVersion(invalid, "ffprobe"); err == nil {
+			t.Fatalf("unqualified version accepted: %q", invalid)
+		}
+	}
+}
+
+func TestMediaNormalizedImportConvertsHighResAndVFR(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("qualified media sandbox requires macOS")
+	}
+	ffmpeg, e := execution.ResolveMediaExecutable("ffmpeg")
+	if e != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "highres.mp4")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=2560x1440:rate=10:duration=2", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-an", "-y", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("highres fixture encode: %v %s", err, out)
+	}
+	client := fixtureClient(t, nil, nil)
+	m := testManager(t, t.TempDir(), workspace, client, nil)
+	rawStart, err := m.Import("workspace", "highres.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawJob := waitJob(t, m, rawStart); rawJob.Status != "failed" {
+		t.Fatalf("raw 1440p import unexpectedly succeeded: %+v", rawJob)
+	}
+	normStart, err := m.ImportWithOptions("workspace", "highres.mp4", ImportOptions{Normalize: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normJob := waitJob(t, m, normStart); normJob.Status != "completed" {
+		t.Fatalf("normalized import failed: %+v", normJob)
+	}
+	detail, err := m.Get("workspace", normStart.ClipID)
+	if err != nil || detail.Clip.Status != "imported" || !detail.Clip.Normalized || detail.Clip.FrameCount != 2 {
+		t.Fatalf("normalized clip detail: %+v err=%v", detail.Clip, err)
+	}
+	idxStart, err := m.Index("workspace", normStart.ClipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idxJob := waitJob(t, m, idxStart); idxJob.Status != "completed" {
+		t.Fatalf("normalized clip index failed: %+v", idxJob)
 	}
 }

@@ -162,6 +162,60 @@ func TestSeatbeltQualification(t *testing.T) {
 	}
 }
 
+func TestSeatbeltMultiProcessQualification(t *testing.T) {
+	if os.Getenv("GEMMA_TEST_SANDBOX") != "1" {
+		t.Skip("real sandbox qualification is opt-in")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	runner := NewMultiProcessRunner()
+	if err := runner.Probe(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	python := "/opt/homebrew/bin/python3"
+	networkServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("multi-process sandbox connected to loopback test server")
+	}))
+	defer networkServer.Close()
+	_, networkPort, _ := net.SplitHostPort(strings.TrimPrefix(networkServer.URL, "http://"))
+
+	// Child processes are allowed inside the sandbox.
+	res, err := runner.Run(context.Background(), Request{
+		Workspace:  root,
+		Executable: python,
+		Args:       []string{"-c", "import subprocess, sys; r = subprocess.run([sys.executable, '-c', 'print(21*2)'], capture_output=True, text=True, check=True); print(r.stdout.strip())"},
+	})
+	if err != nil || res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "42" || res.Environment != "macOS Seatbelt · multi-process · network denied" {
+		t.Fatalf("child process execution failed: %+v err=%v", res, err)
+	}
+
+	// Security boundaries remain enforced across forked child processes.
+	for name, script := range map[string]string{
+		"outside_write": "import subprocess, sys; subprocess.check_call([sys.executable, '-c', \"open('" + filepath.Join(outside, "bad") + "','w').write('bad')\"])",
+		"network":       "import subprocess, sys; subprocess.check_call([sys.executable, '-c', 'import socket; socket.create_connection((\"127.0.0.1\"," + networkPort + "),timeout=1)'])",
+		"env_write":     "import subprocess, sys; subprocess.check_call([sys.executable, '-c', \"open('.env','w').write('bad')\"])",
+	} {
+		res, err = runner.Run(context.Background(), Request{Workspace: root, Executable: python, Args: []string{"-c", script}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.ExitCode == 0 {
+			t.Fatalf("multi-process sandbox allowed %s: %+v", name, res)
+		}
+	}
+
+	// ReadOnly denies workspace writes even from child processes.
+	res, err = runner.Run(context.Background(), Request{
+		Workspace:  root,
+		Executable: python,
+		ReadOnly:   true,
+		Args:       []string{"-c", "import subprocess, sys; subprocess.check_call([sys.executable, '-c', \"open('ro_violation','w').write('bad')\"])"},
+	})
+	if err != nil || res.ExitCode == 0 {
+		t.Fatalf("readonly multi-process sandbox allowed write: %+v err=%v", res, err)
+	}
+}
+
 func TestSandboxGitProtectedDiff(t *testing.T) {
 	if os.Getenv("GEMMA_TEST_SANDBOX") != "1" {
 		t.Skip("real sandbox qualification is opt-in")

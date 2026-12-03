@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import * as monaco from "monaco-editor";
+import type * as Monaco from "monaco-editor";
+import * as monaco from "../lib/monacoSetup";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker&inline";
 
 const workerErrorEvent = "gemma:editor-worker-error";
@@ -112,8 +113,8 @@ export default function CodeEditor({
 }) {
   const host = useRef<HTMLDivElement>(null),
     editor = useRef<
-      | monaco.editor.IStandaloneCodeEditor
-      | monaco.editor.IStandaloneDiffEditor
+      | Monaco.editor.IStandaloneCodeEditor
+      | Monaco.editor.IStandaloneDiffEditor
       | null
     >(null),
     callback = useRef(onChange);
@@ -146,7 +147,7 @@ export default function CodeEditor({
       accessibilitySupport: "auto" as const,
       renderWhitespace: "selection" as const,
     };
-    let originalModel: monaco.editor.ITextModel | undefined;
+    let originalModel: Monaco.editor.ITextModel | undefined;
     const reportWorkerError = (event: globalThis.Event) =>
       setError((event as CustomEvent<string>).detail);
     window.addEventListener(workerErrorEvent, reportWorkerError);

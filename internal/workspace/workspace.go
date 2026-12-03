@@ -2,9 +2,7 @@
 package workspace
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -413,6 +410,26 @@ type Replacement struct {
 	Normalized bool // located only after line-ending/trailing-whitespace normalization
 }
 
+// EditHunk describes one search/replace span for multi-hunk atomic edits.
+type EditHunk struct {
+	OldText string `json:"oldText"`
+	NewText string `json:"newText"`
+}
+
+// ReplacementSpan is a validated non-overlapping edit region in File.Content.
+type ReplacementSpan struct {
+	Start, End int
+	NewText    string
+	Normalized bool
+}
+
+// MultiReplacement holds all sorted, non-overlapping spans for a multi-hunk edit.
+type MultiReplacement struct {
+	File       File
+	Spans      []ReplacementSpan
+	Normalized bool
+}
+
 // ValidateReplacement checks the exact edit before asking for approval. Replace
 // performs this check again, followed by Write's final revision check.
 func (w *Workspace) ValidateReplacement(name, old, expectedHash string) (File, error) {
@@ -420,18 +437,9 @@ func (w *Workspace) ValidateReplacement(name, old, expectedHash string) (File, e
 	return r.File, err
 }
 
-// LocateReplacement is the one matcher shared by pre-approval validation and
-// Replace, so an approved edit applies to the same span at the same revision.
-func (w *Workspace) LocateReplacement(name, old, expectedHash string) (Replacement, error) {
+func locateSingleReplacement(f File, old string) (Replacement, error) {
 	if old == "" {
 		return Replacement{}, errors.New("oldText cannot be empty")
-	}
-	f, err := w.Read(name)
-	if err != nil {
-		return Replacement{}, err
-	}
-	if f.Hash != expectedHash {
-		return Replacement{}, ErrConflict
 	}
 	start, end, matches, normalized := locateEdit(f.Content, old)
 	if matches == 0 {
@@ -448,6 +456,63 @@ func (w *Workspace) LocateReplacement(name, old, expectedHash string) (Replaceme
 	return Replacement{File: f, Start: start, End: end, Normalized: normalized}, nil
 }
 
+// LocateReplacement is the one matcher shared by pre-approval validation and
+// Replace, so an approved edit applies to the same span at the same revision.
+func (w *Workspace) LocateReplacement(name, old, expectedHash string) (Replacement, error) {
+	if old == "" {
+		return Replacement{}, errors.New("oldText cannot be empty")
+	}
+	f, err := w.Read(name)
+	if err != nil {
+		return Replacement{}, err
+	}
+	if f.Hash != expectedHash {
+		return Replacement{}, ErrConflict
+	}
+	return locateSingleReplacement(f, old)
+}
+
+// LocateReplacements validates 1..32 non-overlapping edit hunks in a single read.
+func (w *Workspace) LocateReplacements(name string, hunks []EditHunk, expectedHash string) (MultiReplacement, error) {
+	if len(hunks) == 0 || len(hunks) > 32 {
+		return MultiReplacement{}, errors.New("edits must contain between 1 and 32 hunks")
+	}
+	f, err := w.Read(name)
+	if err != nil {
+		return MultiReplacement{}, err
+	}
+	if f.Hash != expectedHash {
+		return MultiReplacement{}, ErrConflict
+	}
+	spans := make([]ReplacementSpan, 0, len(hunks))
+	anyNormalized := false
+	for i, h := range hunks {
+		r, err := locateSingleReplacement(f, h.OldText)
+		if err != nil {
+			if len(hunks) > 1 {
+				return MultiReplacement{}, fmt.Errorf("edit #%d: %w", i+1, err)
+			}
+			return MultiReplacement{}, err
+		}
+		if r.Normalized {
+			anyNormalized = true
+		}
+		spans = append(spans, ReplacementSpan{Start: r.Start, End: r.End, NewText: h.NewText, Normalized: r.Normalized})
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		return spans[i].End < spans[j].End
+	})
+	for i := 1; i < len(spans); i++ {
+		if spans[i-1].End > spans[i].Start {
+			return MultiReplacement{}, fmt.Errorf("edits overlap in %s; merge overlapping hunks into one edit", f.Path)
+		}
+	}
+	return MultiReplacement{File: f, Spans: spans, Normalized: anyNormalized}, nil
+}
+
 // Replace applies one unambiguous text edit to a file at its expected revision.
 func (w *Workspace) Replace(name, old, new, expectedHash string) (Change, error) {
 	r, err := w.LocateReplacement(name, old, expectedHash)
@@ -455,6 +520,35 @@ func (w *Workspace) Replace(name, old, new, expectedHash string) (Change, error)
 		return Change{}, err
 	}
 	return w.Write(name, r.File.Content[:r.Start]+new+r.File.Content[r.End:], expectedHash)
+}
+
+// ApplyMultiReplacement writes all validated spans from a single-read MultiReplacement.
+func (w *Workspace) ApplyMultiReplacement(plan MultiReplacement, expectedHash string) (Change, error) {
+	var b strings.Builder
+	delta := 0
+	for _, s := range plan.Spans {
+		delta += len(s.NewText) - (s.End - s.Start)
+	}
+	if grown := len(plan.File.Content) + delta; grown > 0 {
+		b.Grow(grown)
+	}
+	pos := 0
+	for _, s := range plan.Spans {
+		b.WriteString(plan.File.Content[pos:s.Start])
+		b.WriteString(s.NewText)
+		pos = s.End
+	}
+	b.WriteString(plan.File.Content[pos:])
+	return w.Write(plan.File.Path, b.String(), expectedHash)
+}
+
+// ReplaceMulti applies multiple non-overlapping edits atomically at expectedHash.
+func (w *Workspace) ReplaceMulti(name string, hunks []EditHunk, expectedHash string) (Change, error) {
+	plan, err := w.LocateReplacements(name, hunks, expectedHash)
+	if err != nil {
+		return Change{}, err
+	}
+	return w.ApplyMultiReplacement(plan, expectedHash)
 }
 
 // locateEdit prefers exact matching. Only when old occurs nowhere does it accept
@@ -520,92 +614,4 @@ func normalizeLineEnds(s string) (string, []int) {
 		offsets = append(offsets, end)
 		start = end + 1
 	}
-}
-
-func (w *Workspace) Search(ctx context.Context, dir, query string, useRegex bool, limit int) (SearchResult, error) {
-	if query == "" {
-		return SearchResult{}, errors.New("query is required")
-	}
-	if len(query) > 4096 {
-		return SearchResult{}, errors.New("query too long")
-	}
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	var re *regexp.Regexp
-	var err error
-	if useRegex {
-		re, err = regexp.Compile(query)
-		if err != nil {
-			return SearchResult{}, err
-		}
-	}
-	result := SearchResult{Matches: []Match{}}
-	var walk func(string, int) error
-	walk = func(dir string, depth int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if depth > 32 || result.FilesScanned >= 5000 {
-			result.Truncated = true
-			return nil
-		}
-		entries, err := w.List(dir)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if len(result.Matches) >= limit || result.FilesScanned >= 5000 {
-				result.Truncated = true
-				return nil
-			}
-			if e.Symlink {
-				continue
-			}
-			if e.IsDir {
-				if e.Name == "node_modules" || e.Name == "vendor" || e.Name == ".cache" || e.Name == "dist" || e.Name == "build" || e.Name == ".venv" || e.Name == "venv" || e.Name == "__pycache__" {
-					continue
-				}
-				if err := walk(e.Path, depth+1); err != nil {
-					return err
-				}
-				continue
-			}
-			if e.Size > MaxFileBytes {
-				continue
-			}
-			f, err := w.Read(e.Path)
-			if err != nil {
-				continue
-			}
-			result.FilesScanned++
-			s := bufio.NewScanner(strings.NewReader(f.Content))
-			s.Buffer(make([]byte, 4096), MaxFileBytes)
-			line := 0
-			for s.Scan() {
-				line++
-				v := s.Text()
-				matched := strings.Contains(v, query)
-				if re != nil {
-					matched = re.MatchString(v)
-				}
-				if matched {
-					if len(v) > 1000 {
-						v = string([]rune(v)[:min(len([]rune(v)), 1000)])
-					}
-					result.Matches = append(result.Matches, Match{Path: e.Path, Line: line, Text: v})
-					if len(result.Matches) >= limit {
-						result.Truncated = true
-						break
-					}
-				}
-			}
-		}
-		return nil
-	}
-	err = walk(dir, 0)
-	return result, err
 }

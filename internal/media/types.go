@@ -38,6 +38,9 @@ type StartResult struct {
 	JobID    string `json:"jobId"`
 	AnswerID string `json:"answerId,omitempty"`
 }
+type ImportOptions struct {
+	Normalize bool `json:"normalize,omitempty"`
+}
 type Clip struct {
 	ID              string  `json:"id"`
 	WorkspaceID     string  `json:"workspaceId"`
@@ -48,6 +51,7 @@ type Clip struct {
 	Status          string  `json:"status"`
 	FrameCount      int     `json:"frameCount"`
 	EmbeddingModel  string  `json:"embeddingModel"`
+	Normalized      bool    `json:"normalized,omitempty"`
 	CreatedAt       string  `json:"createdAt"`
 	Error           string  `json:"error,omitempty"`
 	IndexID         string  `json:"indexId,omitempty"`

@@ -22,10 +22,22 @@ type HarnessMechanisms struct {
 	RepeatedFailureFeedback   bool   `json:"repeatedFailureFeedback,omitempty"`
 	StreamRepetitionGuard     bool   `json:"streamRepetitionGuard,omitempty"`
 	ThinkingCycleGuard        bool   `json:"thinkingCycleGuard,omitempty"`
+	ThinkingBudgetGuard       bool   `json:"thinkingBudgetGuard,omitempty"`
 	ExplorationReminder       bool   `json:"explorationReminder,omitempty"`
 	ResidentReadReuse         bool   `json:"residentReadReuse,omitempty"`
 	DuplicateResultProjection bool   `json:"duplicateResultProjection,omitempty"`
 	DeferredToolDiscovery     bool   `json:"deferredToolDiscovery,omitempty"`
+}
+
+func RecommendedHarnessMechanisms() HarnessMechanisms {
+	return HarnessMechanisms{
+		RepeatedFailureFeedback:   true,
+		StreamRepetitionGuard:     true,
+		ThinkingCycleGuard:        true,
+		ThinkingBudgetGuard:       true,
+		ResidentReadReuse:         true,
+		DuplicateResultProjection: true,
+	}
 }
 
 func (p HarnessMechanisms) Validate() error {
@@ -52,7 +64,7 @@ func (p HarnessMechanisms) Focus(defs []ToolDefinition) []ToolDefinition {
 }
 func isEvidenceRead(name string) bool {
 	switch name {
-	case "list_files", "read_file", "search_files", "git_status", "git_diff", "git_history", "git_branches", "git_file", "git_blame":
+	case "list_files", "read_file", "outline_file", "search_files", "git_status", "git_diff", "git_history", "git_branches", "git_file", "git_blame":
 		return true
 	}
 	return false
@@ -75,7 +87,7 @@ func newMechanismState(req Request) *mechanismState {
 	s := &mechanismState{profile: req.HarnessMechanisms, readOnly: req.ReadOnly, definitions: map[string]ToolDefinition{}, exposed: map[string]bool{}, resident: map[string]bool{}, evidence: map[string]mechanismEvidence{}, failures: map[string]int{}}
 	for _, d := range req.Tools {
 		s.definitions[d.Name] = d
-		s.exposed[d.Name] = !req.HarnessMechanisms.DeferredToolDiscovery || len(req.Tools) <= 12 || d.Name == "read_file" || d.Name == "list_files" || d.Name == "search_files" || d.Name == "verify_task"
+		s.exposed[d.Name] = !req.HarnessMechanisms.DeferredToolDiscovery || len(req.Tools) <= 12 || d.Name == "read_file" || d.Name == "outline_file" || d.Name == "list_files" || d.Name == "search_files" || d.Name == "verify_task"
 	}
 	return s
 }

@@ -5,10 +5,13 @@ package runtimes
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func platformPreflight(manifest Manifest) error {
@@ -51,4 +54,26 @@ func availableDiskBytes(path string) (int64, error) {
 		return 0, err
 	}
 	return int64(stat.Bavail) * int64(stat.Bsize), nil
+}
+
+func platformMemoryBytes() int64 {
+	v, err := unix.SysctlUint64("hw.memsize")
+	if err != nil || v > 1<<60 {
+		return 0
+	}
+	return int64(v)
+}
+
+func fileStatReceipt(info os.FileInfo) (FileStatReceipt, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return FileStatReceipt{}, false
+	}
+	return FileStatReceipt{
+		Size:            info.Size(),
+		Mode:            uint32(info.Mode()),
+		ModTimeUnixNano: info.ModTime().UnixNano(),
+		Dev:             uint64(stat.Dev),
+		Ino:             uint64(stat.Ino),
+	}, true
 }

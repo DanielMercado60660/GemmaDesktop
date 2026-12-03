@@ -121,9 +121,10 @@ function ImportClip({
   workspaceId: string;
   open: boolean;
   onClose: () => void;
-  onImport: (path: string) => Promise<void>;
+  onImport: (path: string, normalize: boolean) => Promise<void>;
 }) {
   const [path, setPath] = useState("");
+  const [normalize, setNormalize] = useState(false);
   const [entries, setEntries] = useState<
     Array<{
       name: string;
@@ -157,7 +158,11 @@ function ImportClip({
       current = false;
     };
   }, [workspaceId, open, path, revision]);
-  const visible = entries.filter((e) => e.isDir || /\.mp4$/i.test(e.name));
+  const visible = entries.filter(
+    (e) =>
+      e.isDir ||
+      (normalize ? /\.(mp4|mov|mkv|webm)$/i : /\.mp4$/i).test(e.name),
+  );
   return (
     <Modal
       open={open}
@@ -171,6 +176,18 @@ function ImportClip({
         Visual MP4 · H.264 · up to 90 seconds · 256 MiB · 1080p · constant frame
         rate, up to 60 fps. Audio is not analyzed.
       </p>
+      <label className="checkbox-row">
+        <input
+          type="checkbox"
+          checked={normalize}
+          disabled={!!busy}
+          onChange={(e) => setNormalize(e.target.checked)}
+        />
+        <span>
+          Normalize clip on import (downscale &gt;1080p, convert
+          VFR/HEVC/rotation)
+        </span>
+      </label>
       <div className="video-browser-toolbar">
         <Button
           size="icon"
@@ -218,7 +235,7 @@ function ImportClip({
                 setBusy(entry.path);
                 setError("");
                 try {
-                  await onImport(entry.path);
+                  await onImport(entry.path, normalize);
                 } catch (reason) {
                   setError(errorText(reason));
                 } finally {
@@ -1017,11 +1034,11 @@ export default function VideoPane({
         workspaceId={workspaceId}
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        onImport={async (path) => {
+        onImport={async (path, normalize) => {
           const owner = guard.capture();
           const result = await api<{ clipId: string; jobId: string }>(
             "video.import",
-            { workspaceId, path },
+            { workspaceId, path, normalize },
           );
           if (!mounted.current) return;
           refreshList((n) => n + 1);

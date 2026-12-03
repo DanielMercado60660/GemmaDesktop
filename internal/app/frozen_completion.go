@@ -27,5 +27,8 @@ func (b *frozenCompletion) Generate(ctx context.Context, req inference.Completio
 	if contentDigest(obj(current)) != contentDigest(obj(expected)) {
 		return errors.New("model artifact, template or runtime changed during the run")
 	}
+	if client, ok := backend.(*inference.Client); ok {
+		ctx = inference.WithVerifiedModel(ctx, client.BaseURL(), req.Model)
+	}
 	return backend.Generate(ctx, req, emit, observe...)
 }

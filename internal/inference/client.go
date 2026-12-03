@@ -88,16 +88,42 @@ func NewClientWithGate(baseURL string, gate *AdmissionGate) (*Client, error) {
 	return &Client{base: u.String(), http: &http.Client{Transport: transport, CheckRedirect: rejectRedirect}, inferenceHTTP: &http.Client{Transport: inferenceTransport, CheckRedirect: rejectRedirect}, admission: gate.slot, gate: gate}, nil
 }
 
+type verifiedModelKey struct{}
+
+type verifiedModel struct {
+	base  string
+	model string
+}
+
+// WithVerifiedModel records that the caller has already verified local metadata
+// and completion capability for (baseURL, model) in this exact turn.
+func WithVerifiedModel(ctx context.Context, baseURL, model string) context.Context {
+	return context.WithValue(ctx, verifiedModelKey{}, verifiedModel{base: baseURL, model: model})
+}
+
+func isVerifiedModel(ctx context.Context, baseURL, model string) bool {
+	v, ok := ctx.Value(verifiedModelKey{}).(verifiedModel)
+	return ok && v.base == baseURL && v.model == model
+}
+
 func (c *Client) BaseURL() string { return c.base }
 
 func (c *Client) request(ctx context.Context, client *http.Client, method, path string, payload any) (*http.Response, error) {
-	var body io.Reader
+	var raw []byte
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
 			return nil, err
 		}
-		body = bytes.NewReader(b)
+		raw = b
+	}
+	return c.requestBytes(ctx, client, method, path, raw)
+}
+
+func (c *Client) requestBytes(ctx context.Context, client *http.Client, method, path string, raw []byte) (*http.Response, error) {
+	var body io.Reader
+	if raw != nil {
+		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
@@ -235,9 +261,13 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, emit func(ChatChunk)
 	if err := validName(req.Model); err != nil {
 		return err
 	}
+	if IsRemoteName(req.Model) {
+		return ErrRemoteModel
+	}
 	req.Stream = true
 	req.Truncate, req.Shift = false, false
-	if err := validateTextRequestSize(req); err != nil {
+	payload, err := encodeValidatedChatRequest(req)
+	if err != nil {
 		return err
 	}
 	release, err := c.gate.acquire(ctx)
@@ -245,19 +275,21 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, emit func(ChatChunk)
 		return err
 	}
 	defer release()
-	info, err := c.localInfo(ctx, req.Model)
-	if err != nil {
-		return err
-	}
-	if len(info.Capabilities) > 0 {
-		if err := ValidateCapabilities(info, "completion"); err != nil {
+	if !isVerifiedModel(ctx, c.base, req.Model) {
+		info, err := c.localInfo(ctx, req.Model)
+		if err != nil {
 			return err
+		}
+		if len(info.Capabilities) > 0 {
+			if err := ValidateCapabilities(info, "completion"); err != nil {
+				return err
+			}
 		}
 	}
 	// Host compaction owns history changes. Never permit a caller to opt into
 	// silent server truncation or shifting. These flags are supported by the
 	// qualified Ollama v0.32.3 API; other versions/runners need qualification.
-	resp, err := c.request(ctx, c.inferenceHTTP, http.MethodPost, "/api/chat", req)
+	resp, err := c.requestBytes(ctx, c.inferenceHTTP, http.MethodPost, "/api/chat", payload)
 	if err != nil {
 		return err
 	}
@@ -268,21 +300,42 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, emit func(ChatChunk)
 			return errors.New("Ollama sent data after completion")
 		}
 		var envelope struct {
-			Done       bool   `json:"done"`
-			DoneReason string `json:"done_reason"`
-			Metrics
-		}
-		if err := json.Unmarshal(line, &envelope); err != nil {
-			return fmt.Errorf("decode chat envelope: %w", err)
-		}
-		var counts struct {
+			ChatChunk
 			Prompt *int `json:"prompt_eval_count"`
 			Output *int `json:"eval_count"`
 		}
-		if err := json.Unmarshal(line, &counts); err != nil {
-			return fmt.Errorf("decode token counts: %w", err)
+		if err := json.Unmarshal(line, &envelope); err != nil {
+			// Still surface terminal envelope accounting if present on a malformed message payload.
+			var receiptOnly struct {
+				Metrics
+				Done       bool   `json:"done"`
+				DoneReason string `json:"done_reason"`
+				Prompt     *int   `json:"prompt_eval_count"`
+				Output     *int   `json:"eval_count"`
+			}
+			if len(observeReceipt) > 0 && json.Unmarshal(line, &receiptOnly) == nil && receiptOnly.Done {
+				if receiptOnly.Prompt != nil {
+					receiptOnly.Metrics.PromptEvalCount = *receiptOnly.Prompt
+				}
+				if receiptOnly.Output != nil {
+					receiptOnly.Metrics.EvalCount = *receiptOnly.Output
+				}
+				countsPresent := receiptOnly.Prompt != nil && receiptOnly.Output != nil && *receiptOnly.Prompt >= 0 && *receiptOnly.Output >= 0
+				for _, observe := range observeReceipt {
+					if observe != nil {
+						observe(ChatChunk{Done: true, DoneReason: receiptOnly.DoneReason, Metrics: receiptOnly.Metrics, TokenCountsPresent: countsPresent})
+					}
+				}
+			}
+			return fmt.Errorf("decode chat chunk: %w", err)
 		}
-		countsPresent := counts.Prompt != nil && counts.Output != nil && *counts.Prompt >= 0 && *counts.Output >= 0
+		if envelope.Prompt != nil {
+			envelope.ChatChunk.Metrics.PromptEvalCount = *envelope.Prompt
+		}
+		if envelope.Output != nil {
+			envelope.ChatChunk.Metrics.EvalCount = *envelope.Output
+		}
+		countsPresent := envelope.Prompt != nil && envelope.Output != nil && *envelope.Prompt >= 0 && *envelope.Output >= 0
 		if envelope.Done {
 			for _, observe := range observeReceipt {
 				if observe != nil {
@@ -290,10 +343,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, emit func(ChatChunk)
 				}
 			}
 		}
-		var chunk ChatChunk
-		if err := json.Unmarshal(line, &chunk); err != nil {
-			return fmt.Errorf("decode chat chunk: %w", err)
-		}
+		chunk := envelope.ChatChunk
 		chunk.TokenCountsPresent = countsPresent
 		if chunk.Error != "" {
 			return errors.New(chunk.Error)
@@ -313,6 +363,34 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest, emit func(ChatChunk)
 		return ErrIncompleteStream
 	}
 	return nil
+}
+
+func encodeValidatedChatRequest(req ChatRequest) ([]byte, error) {
+	hasImages := false
+	for i := range req.Messages {
+		if len(req.Messages[i].Images) > 0 {
+			hasImages = true
+			break
+		}
+	}
+	if !hasImages {
+		b, err := json.Marshal(req)
+		if err != nil {
+			return nil, fmt.Errorf("encode Ollama text request: %w", err)
+		}
+		if len(b) > MaxTextRequestBytes {
+			return nil, fmt.Errorf("%w (serialized text: %d bytes; images excluded; this is not a token limit)", ErrTextRequestTooLarge, len(b))
+		}
+		return b, nil
+	}
+	if err := validateTextRequestSize(req); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("encode Ollama request: %w", err)
+	}
+	return b, nil
 }
 
 func validateTextRequestSize(req ChatRequest) error {

@@ -132,6 +132,7 @@ func TestRunCommandDescriptionMatchesExecutor(t *testing.T) {
 	}{
 		{"default", nil, base},
 		{"macOS sandbox", execution.NewRunner(), base},
+		{"macOS multi-process sandbox", execution.NewMultiProcessRunner(), "Run an approved program in the macOS workspace sandbox with bounded child processes allowed"},
 		{"other host executor", &testExecutor{}, base + " Execution: test isolated executor."},
 		{"docker", docker, "Run an approved program using " + docker.Description() + "."},
 	} {
