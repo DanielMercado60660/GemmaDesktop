@@ -19,6 +19,8 @@ import (
 
 	"gemmadesktop.local/app/internal/app"
 	"gemmadesktop.local/app/internal/desktop"
+	"gemmadesktop.local/app/internal/mcpserver"
+	"gemmadesktop.local/app/internal/sharedruntime"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -29,12 +31,71 @@ var frontend embed.FS
 func main() {
 	serve := flag.String("serve", "", "Development HTTP listener, loopback only (e.g. 127.0.0.1:8787)")
 	data := flag.String("data-dir", "", "Application data directory")
+	mcpStdio := flag.Bool("mcp-stdio", false, "Serve read-only text and JSON tools over MCP stdio")
+	sharedAddr := flag.String("shared-runtime", "", "Authenticated runtime listener on a literal loopback IP and port")
+	sharedCredentials := flag.String("shared-credentials", "", "Path to the private shared-runtime credentials file")
+	sharedHeadless := flag.Bool("shared-headless", false, "Run the shared runtime without a desktop window")
+	initCredentials := flag.String("shared-init-credentials", "", "Create a new private file with owner and client credentials")
 	flag.Parse()
+	if *initCredentials != "" {
+		if *serve != "" || *mcpStdio || *sharedAddr != "" || *sharedCredentials != "" || *sharedHeadless {
+			log.Fatal("Create shared credentials separately before starting a service")
+		}
+		if err := sharedruntime.CreateCredentials(*initCredentials); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if (*sharedAddr != "") != (*sharedCredentials != "") || *sharedHeadless && *sharedAddr == "" {
+		log.Fatal("The shared runtime requires both -shared-runtime and -shared-credentials")
+	}
+	if *sharedAddr != "" && (*serve != "" || *mcpStdio) {
+		log.Fatal("The shared runtime cannot be combined with development HTTP or MCP stdio")
+	}
+	if *mcpStdio {
+		if *serve != "" {
+			log.Fatal("-mcp-stdio and -serve cannot run together")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := mcpserver.RunStdio(ctx); err != nil && ctx.Err() == nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	var credentials sharedruntime.Credentials
+	if *sharedAddr != "" {
+		var err error
+		credentials, err = sharedruntime.LoadCredentials(*sharedCredentials)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	core, e := app.Open(*data)
 	if e != nil {
 		log.Fatal(e)
 	}
 	defer core.Close()
+	if *sharedAddr != "" {
+		runtime, err := sharedruntime.Start(*sharedAddr, credentials, core)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer runtime.Close()
+		log.Printf("Gemma Desktop shared runtime: http://%s", runtime.Addr)
+		if *sharedHeadless {
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			select {
+			case <-ctx.Done():
+			case err := <-runtime.Done:
+				if err != nil {
+					log.Print(err)
+				}
+			}
+			return
+		}
+	}
 	core.OpenURL = func(url string) error {
 		return exec.Command("/usr/bin/open", url).Run()
 	}
@@ -69,6 +130,24 @@ func main() {
 	menu.AddRole(application.WindowMenu)
 	native.Menu.Set(menu)
 	window := native.Window.NewWithOptions(application.WebviewWindowOptions{Name: "main", Title: "Gemma Desktop", Width: 1500, Height: 980, MinWidth: 960, MinHeight: 640, URL: "/", BackgroundColour: application.NewRGB(9, 13, 20), DevToolsEnabled: false})
+	core.SaveMarkdown = app.ArtifactSaveDialog{
+		Choose: func(name string) (string, error) {
+			return native.Dialog.SaveFile().AttachToWindow(window).SetMessage("Save a copy of this Markdown artifact.").SetFilename(name).AddFilter("Markdown", "*.md;*.markdown").PromptForSingleSelection()
+		},
+		ConfirmReplace: func(ctx context.Context, path string) (bool, error) {
+			choice := make(chan bool, 1)
+			dialog := native.Dialog.Warning().AttachToWindow(window).SetTitle("Replace existing Markdown file?").SetMessage(path)
+			dialog.AddButton("Replace").OnClick(func() { choice <- true })
+			dialog.AddButton("Cancel").SetAsDefault().SetAsCancel().OnClick(func() { choice <- false })
+			dialog.Show()
+			select {
+			case confirmed := <-choice:
+				return confirmed, nil
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		},
+	}
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { window.Hide(); e.Cancel() })
 	native.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) { window.Show() })
 	liveCh, unsubscribeLive := core.SubscribeLiveEvents()

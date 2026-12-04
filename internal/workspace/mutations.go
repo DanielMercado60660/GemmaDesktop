@@ -16,7 +16,7 @@ func (w *Workspace) Delete(name, expectedHash string) (Change, error) {
 		return Change{}, err
 	}
 	defer r.Close()
-	f, _, err := regular(r, base)
+	f, info, err := regular(r, base)
 	if err != nil {
 		return Change{}, err
 	}
@@ -28,20 +28,20 @@ func (w *Workspace) Delete(name, expectedHash string) (Change, error) {
 	if len(before) > MaxFileBytes || Hash(before) != expectedHash {
 		return Change{}, ErrConflict
 	}
-	check, _, err := regular(r, base)
+	check, currentInfo, err := regular(r, base)
 	if err != nil {
 		return Change{}, ErrConflict
 	}
 	current, err := io.ReadAll(io.LimitReader(check, MaxFileBytes+1))
 	check.Close()
-	if err != nil || Hash(current) != expectedHash {
+	if err != nil || Hash(current) != expectedHash || info.Mode() != currentInfo.Mode() || !os.SameFile(info, currentInfo) {
 		return Change{}, ErrConflict
 	}
 	if err = r.Remove(base); err != nil {
 		return Change{}, err
 	}
 	clean, _ := Clean(name, true)
-	return Change{Path: clean, Before: string(before), BeforeHash: expectedHash}, nil
+	return Change{Path: clean, Before: string(before), BeforeHash: expectedHash, BeforeMode: uint32(info.Mode())}, nil
 }
 
 func (w *Workspace) Move(source, destination, expectedHash string) (Change, error) {

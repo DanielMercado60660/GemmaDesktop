@@ -533,6 +533,10 @@ func (m *Manager) Execute(ctx context.Context, name string, args map[string]any)
 			m.serve(scope, change.Path, change.AfterHash)
 		}
 		data := map[string]any{"source": get("path"), "path": change.Path, "afterHash": change.AfterHash, "snapshot": backup.Path}
+		if name == "delete_file" {
+			data["beforeHash"] = change.BeforeHash
+			data["beforeMode"] = change.BeforeMode
+		}
 		data["applied"] = true
 		message := "File deleted successfully."
 		if name == "move_file" {

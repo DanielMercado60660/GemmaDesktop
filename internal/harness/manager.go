@@ -234,6 +234,31 @@ func (m *Manager) CreateRevision(spec Spec, parent string, c Content, a Author) 
 	if !validAuthor(a) && !(parent == "" && a.Kind == "baseline" && a.Identity == spec.AgentID) {
 		return Revision{}, errors.New("Codex authorship identity is required")
 	}
+	return m.createRevision(spec, parent, c, a)
+}
+
+// RegisterTuningArm stages local tool guidance for the supplied frozen baseline.
+// It creates a candidate arm without granting qualification or approval.
+func (m *Manager) RegisterTuningArm(baseline ArmV2, proposalID, guidance string) (ArmV2, error) {
+	if proposalID == "" || baseline.Revision.ID == "" || strings.TrimSpace(guidance) == "" {
+		return ArmV2{}, errors.New("a proposal, baseline revision and tool guidance are required")
+	}
+	content := baseline.Revision.Content
+	if content.ToolGuidance != "" {
+		content.ToolGuidance += "\n\n"
+	}
+	content.ToolGuidance += guidance
+	revision, err := m.createRevision(baseline.Spec, baseline.Revision.ID, content, Author{Kind: "local_tuning", Identity: proposalID})
+	if err != nil {
+		return ArmV2{}, err
+	}
+	return m.RegisterArmV2(ArmV2{
+		Name: "Run tuning " + proposalID[:min(len(proposalID), 24)], Provenance: "run_tuning:" + proposalID,
+		Spec: baseline.Spec, Revision: revision,
+	})
+}
+
+func (m *Manager) createRevision(spec Spec, parent string, c Content, a Author) (Revision, error) {
 	if e := ValidateContent(c, spec); e != nil {
 		return Revision{}, e
 	}

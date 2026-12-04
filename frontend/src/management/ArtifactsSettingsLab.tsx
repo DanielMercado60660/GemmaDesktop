@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Play,
   Square,
@@ -13,13 +13,8 @@ import {
   Server,
   Check,
 } from "lucide-react";
-import type { Artifact } from "../types";
-import { api } from "../bridge";
-import {
-  createArtifactLoader,
-  artifactContent,
-  type ArtifactPreviewState,
-} from "../lib/artifactPreview";
+import ArtifactPreviewDialog from "../components/ArtifactPreviewDialog";
+import { artifactVersionLabel } from "../lib/artifactPreview";
 import { isCompletionModel } from "../lib/modelCapabilities";
 import { completionModels, modelReadiness } from "../lib/readiness";
 import { providerName } from "../lib/managedRuntime";
@@ -37,33 +32,14 @@ import {
 } from "../components/ui";
 import { JsonDetails, type PageProps } from "./shared";
 
-const CodeEditor = lazy(() => import("../components/CodeEditor"));
-
 export function ArtifactsPage({ state, action, workspaceId }: PageProps) {
   const [all, setAll] = useState(false),
     [selected, setSelected] = useState<string>("");
-  const [preview, setPreview] = useState<ArtifactPreviewState>({
-    status: "idle",
-    id: "",
-  });
-  const [loader] = useState(() =>
-    createArtifactLoader(
-      (id) => api<Artifact>("artifact.get", { id }),
-      setPreview,
-    ),
-  );
-  useEffect(() => {
-    void loader.select(selected);
-    return () => loader.invalidate();
-  }, [loader, selected]);
+  const trigger = useRef<HTMLButtonElement>(null);
   const artifacts = state.artifacts.filter(
     (a) => all || !workspaceId || a.workspaceId === workspaceId,
   );
-  const artifact = state.artifacts.find((a) => a.id === selected);
-  const selectedPreview = preview.id === selected ? preview : undefined;
-  const details =
-    selectedPreview?.status === "ready" ? selectedPreview.artifact : undefined;
-  const contents = artifactContent(details);
+  const artifact = artifacts.find((a) => a.id === selected);
   return (
     <div className="page-scroll">
       <SectionHeader
@@ -87,8 +63,11 @@ export function ArtifactsPage({ state, action, workspaceId }: PageProps) {
             <article key={a.id} className="artifact-card">
               <button
                 className="artifact-preview"
-                onClick={() => setSelected(a.id)}
-                aria-label={`Inspect ${a.name}`}
+                onClick={(event) => {
+                  trigger.current = event.currentTarget;
+                  setSelected(a.id);
+                }}
+                aria-label={`Inspect ${a.name}${a.parentArtifactId ? ` · ${artifactVersionLabel(a)}` : ""}`}
               >
                 <FileBox size={38} />
                 <span>{a.mediaType || "FILE"}</span>
@@ -97,25 +76,29 @@ export function ArtifactsPage({ state, action, workspaceId }: PageProps) {
                 <h3 title={a.name}>{a.name}</h3>
                 <p>
                   {formatBytes(a.size)} <span>·</span>{" "}
-                  {new Date(a.createdAt).toLocaleDateString()}
+                  {a.parentArtifactId
+                    ? artifactVersionLabel(a)
+                    : new Date(a.createdAt).toLocaleDateString()}
                 </p>
-                <div className="row-actions">
-                  <Button
-                    size="small"
-                    onClick={() => action("artifact.open", { id: a.id })}
-                  >
-                    <ExternalLink size={13} />
-                    Open
-                  </Button>
-                  <Button
-                    size="small"
-                    variant="ghost"
-                    onClick={() => action("artifact.reveal", { id: a.id })}
-                  >
-                    <FolderOpen size={14} />
-                    Reveal
-                  </Button>
-                </div>
+                {a.path && (
+                  <div className="row-actions">
+                    <Button
+                      size="small"
+                      onClick={() => action("artifact.open", { id: a.id })}
+                    >
+                      <ExternalLink size={13} />
+                      Open
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() => action("artifact.reveal", { id: a.id })}
+                    >
+                      <FolderOpen size={14} />
+                      Reveal
+                    </Button>
+                  </div>
+                )}
               </div>
             </article>
           ))}
@@ -127,90 +110,15 @@ export function ArtifactsPage({ state, action, workspaceId }: PageProps) {
           description="Generated documents, reports, and changed files will appear here as your agents work."
         />
       )}
-      <Modal
-        open={!!artifact}
+      <ArtifactPreviewDialog
+        artifact={artifact}
+        artifacts={artifacts}
+        action={action}
+        theme={state.settings.theme}
         onClose={() => setSelected("")}
-        title={artifact?.name || "Artifact"}
-        description="Artifact details"
-        wide={contents.kind !== "none"}
-      >
-        <div className="detail-list">
-          <div>
-            <span>Location</span>
-            <code>{artifact?.path}</code>
-          </div>
-          <div>
-            <span>Media type</span>
-            <span>{artifact?.mediaType || "Unknown"}</span>
-          </div>
-          <div>
-            <span>Size</span>
-            <span>{formatBytes(artifact?.size)}</span>
-          </div>
-          <div>
-            <span>Run</span>
-            <code>{artifact?.runId}</code>
-          </div>
-        </div>
-        {selected &&
-          (!selectedPreview || selectedPreview.status === "loading") && (
-            <p className="muted" role="status">
-              Loading artifact contents…
-            </p>
-          )}
-        {selectedPreview?.status === "error" && (
-          <div className="notice error" role="alert">
-            <div>
-              <strong>Artifact contents could not be loaded</strong>
-              <p>{selectedPreview.error}</p>
-            </div>
-            <Button onClick={() => void loader.select(selected)}>Retry</Button>
-          </div>
-        )}
-        {selectedPreview?.status === "ready" && contents.kind === "none" && (
-          <p className="muted">
-            This artifact has no saved inline text preview. Use Open file or
-            Show in Finder to inspect it.
-          </p>
-        )}
-        {details && contents.kind !== "none" && (
-          <div className="artifact-editor">
-            <Suspense
-              fallback={<p className="muted">Opening code comparison…</p>}
-            >
-              <CodeEditor
-                key={details.id}
-                path={details.path}
-                value={contents.after}
-                original={
-                  contents.kind === "diff" ? contents.before : undefined
-                }
-                readOnly
-                theme={state.settings.theme}
-              />
-            </Suspense>
-          </div>
-        )}
-        <div className="modal-actions">
-          <Button
-            onClick={() =>
-              artifact && action("artifact.reveal", { id: artifact.id })
-            }
-          >
-            <FolderOpen size={15} />
-            Show in Finder
-          </Button>
-          <Button
-            variant="default"
-            onClick={() =>
-              artifact && action("artifact.open", { id: artifact.id })
-            }
-          >
-            Open file
-            <ExternalLink size={15} />
-          </Button>
-        </div>
-      </Modal>
+        onSelect={setSelected}
+        triggerRef={trigger}
+      />
     </div>
   );
 }

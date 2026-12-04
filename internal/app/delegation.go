@@ -148,6 +148,12 @@ func (c *Core) delegateReadonly(ctx context.Context, runID string, call engine.T
 	req.Prompt = task
 	req.Snapshot = nil
 	req.History = nil
+	req.ContextSources = nil
+	for _, source := range base.ContextSources {
+		if source.Kind != engine.SkillActivationSource {
+			req.ContextSources = append(req.ContextSources, source)
+		}
+	}
 	req.Resume = nil
 	req.ReadOnly = true
 	req.NodeID = "delegate_" + store.ID()

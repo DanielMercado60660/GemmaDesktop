@@ -57,7 +57,37 @@ type observedSummarizer struct {
 	nodeID string
 }
 
+type preCompactionKey struct{}
+type preCompactionObserver func(context.Context, []string) error
+
+func WithPreCompactionObserver(ctx context.Context, observe func(context.Context, []string) error) context.Context {
+	return context.WithValue(ctx, preCompactionKey{}, preCompactionObserver(observe))
+}
+
+func (s *observedSummarizer) captureMemory(ctx context.Context, events []*session.Event) {
+	observe, ok := ctx.Value(preCompactionKey{}).(preCompactionObserver)
+	if !ok || observe == nil || strings.HasPrefix(s.nodeID, "delegate_") {
+		return
+	}
+	turns := make([]string, 0, 24)
+	for i := len(events) - 1; i >= 0 && len(turns) < cap(turns); i-- {
+		event := events[i]
+		if event == nil || event.Partial || event.Author != "user" || event.Branch != "" || event.IsolationScope != "" || event.Content == nil || !nativeUserContent(event.Content) {
+			continue
+		}
+		for _, part := range event.Content.Parts {
+			if part != nil && part.Text != "" && len(part.Text) <= 8192 && len(turns) < cap(turns) {
+				turns = append(turns, part.Text)
+			}
+		}
+	}
+	if err := observe(ctx, turns); err != nil && s.emit != nil {
+		s.emit(Event{Type: "memory_capture_failed", Title: "Memory suggestions could not be recorded", NodeID: s.nodeID})
+	}
+}
+
 func (s *observedSummarizer) SummarizeEvents(ctx context.Context, events []*session.Event) (compaction.SummarizeResult, error) {
+	s.captureMemory(ctx, events)
 	input := observeCompactionInput(events)
 	if s.emit != nil {
 		s.emit(Event{Type: "context_compacting", Title: "Summarizing earlier context", NodeID: s.nodeID, Data: map[string]any{"events": len(events), "input": input}})

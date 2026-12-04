@@ -7,7 +7,7 @@ Frontend calls `api(method, params)` through `frontend/src/bridge.ts`. The appli
 API methods:
 - `state`: params {}; returns {workspaces,sessions,runs,agents,workflows,models,artifacts,approvals,tools,skills,settings,runtime,events,experiments}.
 - `workspace.add`: {path,name?}; `workspace.pick`: native folder picker; `workspace.remove`: {id}.
-- `session.create`: {workspaceId,title?}; `session.get`: {id}; returns {session,messages,events}; `session.delete`: {id}.
+- `session.create` takes `{workspaceId,title?,chatModel?}`. `session.model.save` takes `{workspaceId,sessionId,chatModel}` and returns the updated session. A `chatModel` is `{model,runtimeId}` or `null` to follow the default. Chat uses the preference for its matching runtime and gives qualified workspace profiles precedence. `session.get` takes `{id}` and returns `{session,messages,events}`. `session.delete` takes `{id}`.
 - `run.start`: {sessionId,prompt,agentId?,model?,attachments?:string[]}; `run.cancel`: {id}; `approval.respond`: {id,allow}.
 - `run.graph`: {id}; returns {runId,source:'checkpoint'|'events',workflow?:{id,name,nodes:[{id,type,label,position}],edges:[{id,source,target,condition?}]},reason?}. Read-only bounded diagram metadata from the run's frozen checkpoint, never the current editable workflow. Prompts and ADK snapshots are omitted. Missing legacy definitions yield explicitly labelled event-only graphs. Runtime tool outcomes can link to starts via `data.callId` / start `data.id`; fan-out children identify their declared parent via `data.parentNodeId`. Missing identities must not be inferred from ordering or node-name prefixes.
 - `file.list`: {workspaceId,path?}; `file.read`: {workspaceId,path}; `file.write`: {workspaceId,path,content,expectedHash}; `git.diff`: {workspaceId}.
@@ -16,6 +16,7 @@ API methods:
 - `workflow.save`: {id?,name,description,nodes,edges}; `workflow.run`: {id,sessionId,prompt}; `workflow.delete`: {id}.
 - `mcp.save`: {id?,name,transport,command?,args?:string[],url?,enabled}; `mcp.connect`: {id}; `mcp.delete`: {id}.
 - `skill.import`: {path}; `skill.delete`: {id}; `artifact.open`/`artifact.reveal`: {id}; `diagnostics.export`: {}.
+- `egm.review.start` takes `{sessionId,agentId?,model?}` plus either `text` or `artifactId` and returns `{reviewId}`. `egm.review.cancel` and `egm.review.wait` take `{sessionId,reviewId}`. Cancel requests a stop. Wait returns `{status:"cancelled"}` or `{status:"completed",content,model,artifactId}` after releasing the model slot. Review failures return an error.
 - `settings.save`: {ollamaUrl?,defaultModel?,contextSize?,maxSteps?,mode?,theme?}.
 - `terminal.start`: {workspaceId}; `terminal.write`: {id,data}; `terminal.resize`: {id,cols,rows}; `terminal.read`: {id,offset}; `terminal.stop`: {id}.
 - `eval.start`: {workspaceId,baselineAgentId,candidateAgentId,tasks?:string[]}; `eval.cancel`: {id}.

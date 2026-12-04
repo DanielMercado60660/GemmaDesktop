@@ -1,4 +1,4 @@
-import type { Artifact } from "../types";
+import type { Artifact, Run } from "../types";
 
 export type ArtifactPreviewState =
   | { status: "idle"; id: "" }
@@ -49,6 +49,10 @@ export function createArtifactLoader(
 
 export function artifactContent(artifact?: Artifact) {
   if (typeof artifact?.after !== "string") return { kind: "none" } as const;
+  // Older run records stored empty strings even for screenshot, checkpoint,
+  // and journal artifacts with no captured text.
+  if (!artifact.before && artifact.after === "" && artifact.size > 0)
+    return { kind: "none" } as const;
   if (typeof artifact.before === "string")
     return {
       kind: "diff",
@@ -56,4 +60,58 @@ export function artifactContent(artifact?: Artifact) {
       after: artifact.after,
     } as const;
   return { kind: "text", after: artifact.after } as const;
+}
+
+export function artifactMarkdown(artifact?: Artifact) {
+  const content = artifactContent(artifact);
+  const type = artifact?.mediaType?.split(";")[0];
+  if (
+    content.kind !== "none" &&
+    (type === "text/markdown" ||
+      (type === "text/plain" && /\.(md|markdown)$/i.test(artifact?.name || "")))
+  )
+    return content.after;
+}
+
+export function artifactVersions(artifact: Artifact, artifacts: Artifact[]) {
+  const rootId = artifact.rootArtifactId || artifact.id;
+  return artifacts
+    .filter(
+      (version) =>
+        version.workspaceId === artifact.workspaceId &&
+        (version.rootArtifactId || version.id) === rootId,
+    )
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export function artifactVersionLabel(artifact: Artifact) {
+  return artifact.parentArtifactId
+    ? `Revision · ${new Date(artifact.createdAt).toLocaleString()}`
+    : "Original";
+}
+
+export function artifactsForConversation(
+  artifacts: Artifact[],
+  runs: Run[],
+  workspaceId: string,
+  sessionId: string,
+): Artifact[] {
+  if (!workspaceId || !sessionId) return [];
+  const runIds = new Set(
+    runs
+      .filter(
+        (run) => run.workspaceId === workspaceId && run.sessionId === sessionId,
+      )
+      .map((run) => run.id),
+  );
+  return artifacts
+    .filter(
+      (artifact) =>
+        artifact.workspaceId === workspaceId &&
+        (!artifact.sessionId || artifact.sessionId === sessionId) &&
+        (artifact.runId
+          ? runIds.has(artifact.runId)
+          : artifact.sessionId === sessionId),
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

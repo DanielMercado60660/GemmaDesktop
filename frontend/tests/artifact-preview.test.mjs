@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   createArtifactLoader,
   artifactContent,
+  artifactsForConversation,
 } from "../src/lib/artifactPreview.ts";
 
 function deferred() {
@@ -88,6 +89,14 @@ test("fetch errors are explicit and retry can load a real empty file snapshot", 
 
 test("metadata and missing before images never fabricate an empty diff", async () => {
   assert.deepEqual(artifactContent({ id: "metadata" }), { kind: "none" });
+  assert.deepEqual(
+    artifactContent({ id: "screenshot", size: 128, before: "", after: "" }),
+    { kind: "none" },
+  );
+  assert.deepEqual(
+    artifactContent({ id: "empty", size: 0, before: "", after: "" }),
+    { kind: "diff", before: "", after: "" },
+  );
   assert.deepEqual(artifactContent({ id: "text", after: "snapshot" }), {
     kind: "text",
     after: "snapshot",
@@ -102,4 +111,42 @@ test("metadata and missing before images never fabricate an empty diff", async (
   await loader.select("requested");
   assert.equal(state.status, "error");
   assert.match(state.error, /different artifact/);
+});
+
+test("conversation artifacts require matching workspace and run or session ownership", () => {
+  const artifacts = [
+    { id: "run-output", workspaceId: "w", runId: "r", createdAt: "2026-12-01" },
+    { id: "review", workspaceId: "w", sessionId: "s", createdAt: "2026-12-03" },
+    {
+      id: "other-session",
+      workspaceId: "w",
+      runId: "other",
+      createdAt: "2026-12-03",
+    },
+    {
+      id: "other-workspace",
+      workspaceId: "other",
+      sessionId: "s",
+      createdAt: "2026-12-03",
+    },
+    { id: "orphan", workspaceId: "w", createdAt: "2026-12-03" },
+    {
+      id: "conflicting-owner",
+      workspaceId: "w",
+      runId: "r",
+      sessionId: "other",
+      createdAt: "2026-12-03",
+    },
+  ];
+  const runs = [
+    { id: "r", workspaceId: "w", sessionId: "s" },
+    { id: "other", workspaceId: "w", sessionId: "other" },
+  ];
+  assert.deepEqual(
+    artifactsForConversation(artifacts, runs, "w", "s").map(
+      (artifact) => artifact.id,
+    ),
+    ["review", "run-output"],
+  );
+  assert.deepEqual(artifactsForConversation(artifacts, runs, "w", ""), []);
 });

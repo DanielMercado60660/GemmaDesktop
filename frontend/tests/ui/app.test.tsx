@@ -1,5 +1,12 @@
 import { beforeEach, it, expect, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import App from "../../src/App";
@@ -49,6 +56,334 @@ function show() {
   );
   return userEvent.setup();
 }
+it("previews a saved review in an otherwise empty conversation", async () => {
+  const review = {
+    id: "review",
+    name: "Plan review",
+    workspaceId: "w",
+    sessionId: "s",
+    size: 82,
+    mediaType: "text/markdown",
+    createdAt: "2026-12-03T19:00:00Z",
+    source: "egm_review",
+  };
+  state.artifacts.push(review, {
+    ...review,
+    id: "other-review",
+    name: "Other conversation review",
+    sessionId: "other",
+  });
+  const defaultAPI = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation((method, params) =>
+    method === "artifact.get"
+      ? Promise.resolve({
+          ...review,
+          after: "## Findings\n\n![remote](https://example.com/image.png)",
+        })
+      : defaultAPI(method, params),
+  );
+
+  const user = show();
+  const card = await screen.findByRole("button", {
+    name: "Preview Plan review",
+  });
+  expect(
+    screen.queryByRole("button", { name: "Preview Other conversation review" }),
+  ).toBeNull();
+  expect(api).not.toHaveBeenCalledWith("artifact.get", { id: "review" });
+  await user.click(card);
+  const preview = await screen.findByRole("dialog", { name: "Plan review" });
+  expect(
+    await within(preview).findByRole("heading", { name: "Findings" }),
+  ).toBeTruthy();
+  expect(within(preview).queryByRole("img")).toBeNull();
+  await user.click(
+    within(preview).getByRole("button", { name: "Copy Markdown" }),
+  );
+  expect(
+    await within(preview).findByRole("button", { name: "Copied" }),
+  ).toBeTruthy();
+  expect(await navigator.clipboard.readText()).toContain("## Findings");
+  expect(
+    within(preview).queryByRole("button", { name: "Open file" }),
+  ).toBeNull();
+  expect(
+    within(preview).queryByRole("button", { name: "Review in Gemma" }),
+  ).toBeNull();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(card));
+});
+
+it("routes /egm-review through the artifact review dialog", async () => {
+  const defaultAPI = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "egm.review.start") return { reviewId: "review-job" };
+    if (method === "egm.review.wait")
+      return {
+        status: "completed",
+        content: "## Findings\n\nThe backup step needs a retry policy.",
+        model: state.settings.defaultModel,
+        artifactId: "review",
+      };
+    return defaultAPI(method, params);
+  });
+
+  const user = show();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Gemma",
+  });
+  await user.type(composer, "/egm-review Run a nightly backup");
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Review with Gemma",
+  });
+  expect(
+    within(dialog).getByRole("textbox", { name: "Text to review" }),
+  ).toHaveProperty("value", "Run a nightly backup");
+  expect(api).not.toHaveBeenCalledWith("egm.review.start", expect.anything());
+  await user.click(within(dialog).getByRole("button", { name: "Run review" }));
+  expect(
+    await within(dialog).findByRole("heading", { name: "Findings" }),
+  ).toBeTruthy();
+  expect(api).toHaveBeenCalledWith("egm.review.start", {
+    sessionId: "s",
+    agentId: "default",
+    model: state.settings.defaultModel,
+    text: "Run a nightly backup",
+  });
+  expect(api).toHaveBeenCalledWith("egm.review.wait", {
+    reviewId: "review-job",
+    sessionId: "s",
+  });
+  expect(api).not.toHaveBeenCalledWith("run.start", expect.anything());
+  await user.click(within(dialog).getByRole("button", { name: "Done" }));
+  expect(composer).toHaveProperty("value", "");
+});
+
+it("shows the error when a background artifact review fails", async () => {
+  const pendingReview = deferred<never>();
+  const defaultAPI = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "egm.review.start") return { reviewId: "review-job" };
+    if (method === "egm.review.wait") return pendingReview.promise;
+    return defaultAPI(method, params);
+  });
+  const user = show();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Gemma",
+  });
+  await user.type(composer, "/egm-review Review this backup plan");
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Review with Gemma",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Run review" }));
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(api).not.toHaveBeenCalledWith("egm.review.cancel", expect.anything());
+  await act(async () =>
+    pendingReview.reject(new Error("Local model timed out")),
+  );
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Review failed: Local model timed out",
+  );
+  expect(composer).toHaveProperty(
+    "value",
+    "/egm-review Review this backup plan",
+  );
+});
+
+it.each(["during startup", "during generation"])(
+  "stops an artifact review %s and keeps the input for retry",
+  async (stopWhen) => {
+    const started = deferred<{ reviewId: string }>();
+    const finished = deferred<{ status: "cancelled" }>();
+    const key = { reviewId: "review-job", sessionId: "s" };
+    const defaultAPI = vi.mocked(api).getMockImplementation()!;
+    const cancel = vi.fn(async (_params: unknown) => ({}));
+    vi.mocked(api).mockImplementation(async (method, params) => {
+      if (method === "egm.review.start") return started.promise;
+      if (method === "egm.review.wait") return finished.promise;
+      if (method === "egm.review.cancel") return cancel(params);
+      return defaultAPI(method, params);
+    });
+    const user = show();
+    const composer = await screen.findByRole("textbox", {
+      name: "Message Gemma",
+    });
+    const command = "/egm-review Review this backup plan";
+    await user.type(composer, command);
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Review with Gemma",
+    });
+    const input = within(dialog).getByRole("textbox", {
+      name: "Text to review",
+    });
+    await user.type(input, " and restore step");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Run review" }),
+    );
+
+    if (stopWhen === "during generation") {
+      await act(async () => started.resolve({ reviewId: key.reviewId }));
+      expect(api).toHaveBeenCalledWith("egm.review.wait", key);
+    }
+    const stop = within(dialog).getByRole("button", { name: "Stop review" });
+    await user.dblClick(stop);
+    expect(stop).toHaveProperty("disabled", true);
+    expect(within(dialog).getByRole("status").textContent).toBe(
+      "Stopping review…",
+    );
+    if (stopWhen === "during startup") {
+      expect(cancel).not.toHaveBeenCalled();
+      await act(async () => started.resolve({ reviewId: key.reviewId }));
+    }
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(key);
+    expect(
+      within(dialog).queryByRole("button", { name: "Run review" }),
+    ).toBeNull();
+
+    await act(async () => finished.resolve({ status: "cancelled" }));
+    expect(within(dialog).getByRole("status").textContent).toBe(
+      "Review stopped.",
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "Run review" }),
+    ).toHaveProperty("disabled", false);
+    expect(input).toHaveProperty(
+      "value",
+      "Review this backup plan and restore step",
+    );
+    expect(document.activeElement).toBe(input);
+    expect(composer).toHaveProperty("value", command);
+    expect(api).not.toHaveBeenCalledWith("run.start", expect.anything());
+  },
+);
+
+it("stops a first review before the new conversation finishes opening", async () => {
+  localStorage.setItem("gemma.session", "");
+  const created = deferred<{ id: string }>();
+  const defaultAPI = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "session.create") return created.promise;
+    return defaultAPI(method, params);
+  });
+  const user = show();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Gemma",
+  });
+  const command = "/egm-review Review this backup plan";
+  await user.type(composer, command);
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", {
+    name: "Review with Gemma",
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Run review" }));
+  await user.click(within(dialog).getByRole("button", { name: "Stop review" }));
+  expect(api).toHaveBeenCalledWith("session.create", {
+    workspaceId: "w",
+    title: "Artifact review",
+  });
+  await act(async () => created.resolve({ id: "new" }));
+
+  expect(within(dialog).getByRole("status").textContent).toBe(
+    "Review stopped.",
+  );
+  expect(api).not.toHaveBeenCalledWith("egm.review.start", expect.anything());
+  expect(api).not.toHaveBeenCalledWith("egm.review.cancel", expect.anything());
+  expect(composer).toHaveProperty("value", command);
+});
+
+it("opens the new conversation branch while state refresh is pending", async () => {
+  const refreshed = deferred<State>();
+  const messages = [
+    {
+      id: "reply",
+      sessionId: "s",
+      role: "assistant",
+      content: "Parent reply",
+      createdAt: "2026-12-03T19:00:00Z",
+    },
+  ];
+  const branch = {
+    ...state.sessions[0],
+    id: "fork",
+    title: "First branch",
+    parentSessionId: "s",
+    parentMessageId: "reply",
+  };
+  const defaultAPI = vi.mocked(api).getMockImplementation()!;
+  let forked = false;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "session.get") return { messages, events: [], cursor: 0 };
+    if (method === "session.fork") {
+      forked = true;
+      return branch;
+    }
+    if (method === "state" && forked) return refreshed.promise;
+    return defaultAPI(method, params);
+  });
+  const user = show();
+  await user.click(
+    await screen.findByRole("button", { name: "Branch from this reply" }),
+  );
+  expect(api).toHaveBeenCalledWith("session.fork", {
+    sessionId: "s",
+    messageId: "reply",
+  });
+  expect(await screen.findByText("Branched conversation")).toBeTruthy();
+  await act(async () =>
+    refreshed.resolve({ ...state, sessions: [...state.sessions, branch] }),
+  );
+  expect(screen.getByText("Branched conversation")).toBeTruthy();
+});
+
+it("saves a completed response by stored message identity", async () => {
+  const message = {
+    id: "reply",
+    sessionId: "s",
+    role: "assistant",
+    content: "## A useful guide",
+    createdAt: "2026-12-03T19:00:00Z",
+  };
+  const saved = {
+    id: "reply-artifact",
+    sessionId: "s",
+    workspaceId: "w",
+    source: "assistant_message",
+    sourceMessageId: "reply",
+    size: 17,
+    name: "A useful guide",
+    mediaType: "text/markdown",
+    createdAt: "2026-12-03T19:00:01Z",
+  };
+  const defaultAPI = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "session.get")
+      return { messages: [message], events: [], cursor: 0, hasMore: false };
+    if (method === "artifact.saveMessage") {
+      state = { ...state, artifacts: [saved] };
+      return saved;
+    }
+    return defaultAPI(method, params);
+  });
+
+  const user = show();
+  await user.click(
+    await screen.findByRole("button", { name: "Save response as artifact" }),
+  );
+  expect(api).toHaveBeenCalledWith("artifact.saveMessage", {
+    sessionId: "s",
+    messageId: "reply",
+  });
+  expect(
+    await screen.findByRole("button", { name: "Preview A useful guide" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Response saved as artifact" }),
+  ).toHaveProperty("disabled", true);
+});
+
 it("blocks sending a missing default model even when the runtime is reachable", async () => {
   state.models = [];
   const user = show();
@@ -121,8 +456,187 @@ it("guards navigation away from a dirty workflow and retains the edits after can
   ).toBe("Review changed");
 });
 
+it("keeps a chosen chat model across navigation and a fresh app load", async () => {
+  const model = "gemma4:26b";
+  const chatModel = { model, runtimeId: "ollama-default" };
+  const defaultModel = state.settings.defaultModel;
+  state.models.push({ ...state.models[0], name: model, parameterSize: "26B" });
+  state.sessions.push({
+    ...state.sessions[0],
+    id: "other",
+    title: "Other chat",
+  });
+  const original = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "session.model.save") {
+      const input = params as {
+        sessionId: string;
+        chatModel: typeof chatModel | null;
+      };
+      const session = state.sessions.find(
+        (item) => item.id === input.sessionId,
+      )!;
+      session.chatModel = input.chatModel || undefined;
+      return session;
+    }
+    if (method === "run.start") return { id: "run", clearedDraftRevision: 2 };
+    return original(method, params);
+  });
+  const user = show();
+  const composer = await screen.findByRole("textbox", {
+    name: "Message Gemma",
+  });
+  await user.type(composer, "Write a test");
+  await user.click(
+    await screen.findByRole("button", { name: `Chat model: ${defaultModel}` }),
+  );
+  const search = screen.getByRole("combobox", { name: "Search models" });
+  await user.type(search, "26b");
+  await user.keyboard("{Enter}");
+  expect(api).toHaveBeenCalledWith("session.model.save", {
+    workspaceId: "w",
+    sessionId: "s",
+    chatModel,
+  });
+  expect((composer as HTMLTextAreaElement).value).toBe("Write a test");
+  expect(
+    await screen.findByRole("button", { name: `Chat model: ${model}` }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Other chat/ }));
+  expect(
+    await screen.findByRole("button", { name: `Chat model: ${defaultModel}` }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Fixture chat/ }));
+  expect(
+    await screen.findByRole("button", { name: `Chat model: ${model}` }),
+  ).toBeTruthy();
+  cleanup();
+
+  const restarted = show();
+  expect(
+    await screen.findByRole("button", { name: `Chat model: ${model}` }),
+  ).toBeTruthy();
+  await restarted.type(
+    screen.getByRole("textbox", { name: "Message Gemma" }),
+    "Write a test",
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+  await restarted.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      "run.start",
+      expect.objectContaining({ sessionId: "s", model }),
+    ),
+  );
+  expect(state.settings.defaultModel).toBe(defaultModel);
+});
+
+it("keeps an unavailable saved model visible until the user resets it", async () => {
+  const model = "retired-model";
+  state.sessions[0].chatModel = { model, runtimeId: "ollama-default" };
+  const original = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "session.model.save") {
+      delete state.sessions[0].chatModel;
+      return state.sessions[0];
+    }
+    return original(method, params);
+  });
+  const user = show();
+  await user.type(
+    await screen.findByRole("textbox", { name: "Message Gemma" }),
+    "Keep this draft",
+  );
+  expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  await user.click(
+    screen.getByRole("button", { name: `Chat model: ${model}` }),
+  );
+  expect(
+    screen.getByRole("option", { name: model }).getAttribute("aria-disabled"),
+  ).toBe("true");
+  await user.click(screen.getByRole("option", { name: "Use default model" }));
+  expect(api).toHaveBeenCalledWith("session.model.save", {
+    workspaceId: "w",
+    sessionId: "s",
+    chatModel: null,
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
+  expect(screen.getByRole("textbox", { name: "Message Gemma" })).toHaveProperty(
+    "value",
+    "Keep this draft",
+  );
+});
+
+it("attaches an unsent model choice to a newly created conversation", async () => {
+  const model = "gemma4:26b";
+  const chatModel = { model, runtimeId: "ollama-default" };
+  localStorage.setItem("gemma.session", "");
+  state.models.push({ ...state.models[0], name: model, parameterSize: "26B" });
+  const original = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, params) => {
+    if (method === "session.create") {
+      const created = {
+        ...state.sessions[0],
+        id: "new",
+        ...(params as object),
+      };
+      state.sessions.push(created);
+      return created;
+    }
+    if (method === "run.start") return { id: "run", clearedDraftRevision: 2 };
+    return original(method, params);
+  });
+  const user = show();
+  await user.click(
+    await screen.findByRole("button", { name: "Model for this conversation" }),
+  );
+  await user.click(screen.getByRole("option", { name: model }));
+  await user.type(
+    screen.getByRole("textbox", { name: "Message Gemma" }),
+    "Test a new chat",
+  );
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith(
+      "run.start",
+      expect.objectContaining({ sessionId: "new", model }),
+    ),
+  );
+  expect(api).toHaveBeenCalledWith("session.create", {
+    workspaceId: "w",
+    title: "Test a new chat",
+    chatModel,
+  });
+  expect(
+    await screen.findByRole("button", { name: `Chat model: ${model}` }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "New conversation" }));
+  expect(
+    await screen.findByRole("button", {
+      name: `Chat model: ${state.settings.defaultModel}`,
+    }),
+  ).toBeTruthy();
+});
+
 it("uses and locks a workspace-qualified model without changing personal defaults", async () => {
   state.models.push({ ...state.models[0], name: "promoted-model" });
+  state.sessions[0].chatModel = {
+    model: state.settings.defaultModel,
+    runtimeId: "ollama-default",
+  };
   state.effectiveProfiles = [
     {
       workspaceId: "w",
@@ -146,11 +660,17 @@ it("uses and locks a workspace-qualified model without changing personal default
     await screen.findByRole("textbox", { name: "Message Gemma" }),
     "Inspect the project",
   );
-  const model = screen.getByRole("combobox", {
+  const model = screen.getByRole("button", {
     name: "Model for this conversation",
-  }) as HTMLSelectElement;
-  expect(model.value).toBe("promoted-model");
-  expect(model.disabled).toBe(true);
+  });
+  expect(model.textContent).toBe("promoted-model");
+  await user.click(model);
+  expect(
+    screen.getByRole("dialog", { name: "Choose chat model" }),
+  ).toBeTruthy();
+  expect(screen.getByText(/qualified profile fixes the model/)).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Search models" })).toBeNull();
+  await user.keyboard("{Escape}");
   expect(
     screen.getByText(/Workspace profile: Qualified coding profile/),
   ).toBeTruthy();

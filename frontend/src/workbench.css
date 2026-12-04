@@ -1,0 +1,351 @@
+.welcome {
+  gap: 0;
+}
+
+.welcome-art {
+  margin-bottom: 4px;
+}
+
+.welcome h1 {
+  font-size: clamp(30px, 5vw, 52px);
+  letter-spacing: -0.045em;
+}
+
+.welcome > p {
+  max-width: 320px;
+  margin: 10px 0 22px;
+  text-wrap: pretty;
+}
+
+.suggestions > button > span {
+  white-space: normal;
+  font-size: 11px;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.suggestions > button > svg:last-child {
+  transition:
+    transform 150ms var(--ease),
+    opacity 150ms var(--ease);
+}
+
+.conversation-artifacts {
+  margin: 20px 0 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.conversation-artifacts-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  margin-bottom: 10px;
+}
+
+.conversation-artifacts-heading h2 {
+  font-size: 14px;
+}
+
+.conversation-artifacts-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversation-artifacts-list li {
+  min-width: 0;
+}
+
+.conversation-artifact {
+  width: 100%;
+  min-height: 62px;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--hairline);
+  text-align: left;
+  transition:
+    border-color 150ms var(--ease),
+    background-color 150ms var(--ease),
+    transform 150ms var(--ease);
+}
+
+.conversation-artifact-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  border-radius: 7px;
+}
+
+.conversation-artifact-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.conversation-artifact-copy > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-artifact-copy strong {
+  font-size: 12px;
+}
+
+.conversation-artifact-copy small,
+.conversation-artifact-arrow {
+  color: var(--muted);
+}
+
+.conversation-artifact-arrow {
+  transition:
+    transform 150ms var(--ease),
+    color 150ms var(--ease);
+}
+
+.conversation-artifact:is(:hover, :focus-visible) {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  background: var(--surface-raised);
+}
+
+.conversation-artifact:is(:hover, :focus-visible) .conversation-artifact-arrow {
+  color: var(--accent);
+}
+
+.artifact-markdown,
+.artifact-review-report {
+  max-height: min(50vh, 460px);
+  padding: 16px 18px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.artifact-version-controls {
+  margin-bottom: 16px;
+}
+
+.restore-file {
+  margin-top: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-soft);
+  overflow-wrap: anywhere;
+}
+
+.restore-file strong,
+.restore-hashes {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.restore-hashes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 7px;
+}
+
+.artifact-review-source,
+.artifact-review-meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+
+.artifact-review-source {
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  font-size: 13px;
+}
+
+.artifact-review-source svg,
+.artifact-review-meta svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.artifact-review-meta {
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.artifact-review-meta small {
+  margin-inline-start: auto;
+  font: 10px var(--mono);
+}
+
+.artifact-review-result {
+  display: grid;
+  gap: 14px;
+}
+
+.modal-actions {
+  flex-wrap: wrap;
+}
+
+.message-meta .save-response-artifact {
+  opacity: 0.8;
+}
+
+.message-meta .save-response-artifact ~ .button {
+  margin-left: 0;
+}
+
+.message-meta .button:focus-visible {
+  opacity: 1;
+}
+
+.memory-pane {
+  width: 100%;
+}
+
+.memory-edit {
+  margin: 16px 0;
+  padding: 16px;
+}
+
+.memory-row-actions,
+.memory-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.memory-search input {
+  flex: 1;
+}
+
+.memory-facts {
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+
+.memory-fact {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+.memory-fact > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--accent);
+}
+
+.memory-fact small {
+  color: var(--muted);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .suggestions > button:hover > svg:last-child,
+  .conversation-artifact:hover .conversation-artifact-arrow {
+    transform: translateX(2px);
+  }
+
+  .suggestions > button:hover > svg:last-child {
+    opacity: 0.9;
+  }
+
+  .conversation-artifact:hover {
+    transform: translateY(-2px);
+  }
+
+  .conversation-artifact:active {
+    transform: translateY(1px) scale(0.99);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .welcome-art .orb-large {
+    animation: gemma-settle 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .welcome h1,
+  .welcome > p,
+  .welcome > .suggestions,
+  .welcome > .button {
+    animation: workbench-enter 280ms var(--ease) both;
+  }
+
+  .welcome > p {
+    animation-delay: 35ms;
+  }
+
+  .welcome > .suggestions,
+  .welcome > .button {
+    animation-delay: 65ms;
+  }
+
+  .working-message,
+  .artifact-review-result {
+    animation: workbench-enter 180ms var(--ease) both;
+  }
+
+  .modal[data-state="open"] {
+    animation: workbench-dialog-enter 190ms var(--ease) both;
+  }
+}
+
+@keyframes gemma-settle {
+  from {
+    transform: translateY(4px) scale(0.94);
+  }
+  to {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes workbench-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes workbench-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 6px)) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome .suggestions > button:hover {
+    transform: none;
+  }
+}

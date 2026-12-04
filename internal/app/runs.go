@@ -310,11 +310,43 @@ func (c *Core) startRun(p Doc, workflowID string) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	selectedSkill, e := resolveTurnSkill(p["skillId"], req.SkillPackages, workflowID == "" && focus == nil && qualifiedProfile == nil)
+	if e != nil {
+		return nil, e
+	}
+	if selectedSkill != nil {
+		manifest.Sources = append(manifest.Sources, *selectedSkill)
+		manifest.Bytes += len(selectedSkill.Content)
+		manifest.EstimatedTokens += (len([]rune(selectedSkill.Content)) + 3) / 4
+		if e = engine.ValidateContextSources(manifest.Sources); e != nil {
+			return nil, e
+		}
+	}
 	if imgs := manifest.EncodedImages(); len(imgs) > 0 {
 		if !runtimeBindingSupportsVision(snapshot["runtimeBinding"]) {
 			return nil, errors.New("selected model does not advertise vision support for image attachments")
 		}
 		req.Images = imgs
+	}
+	if workflowID == "" && focus == nil && qualifiedProfile == nil {
+		prefs, err := c.workspaceMemorySettings(str(w, "id"))
+		if err != nil {
+			return nil, err
+		}
+		if prefs.Capture {
+			snapshot["captureMemory"] = true
+		}
+		if prefs.Recall && len(manifest.Sources) < 16 {
+			memory, err := c.recalledFacts(c.ctx, str(w, "id"), prompt)
+			if err != nil {
+				return nil, err
+			}
+			if memory != nil && manifest.Bytes+len(memory.Content) <= 256<<10 {
+				manifest.Sources = append(manifest.Sources, *memory)
+				manifest.Bytes += len(memory.Content)
+				manifest.EstimatedTokens += (len([]rune(memory.Content)) + 3) / 4
+			}
+		}
 	}
 	req.ContextSources = manifest.Sources
 	if focus != nil {
@@ -345,6 +377,10 @@ func (c *Core) startRun(p Doc, workflowID string) (any, error) {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("This workspace already has active run %s", previous)
 	}
+	if err := c.requireSettledWorkspaceRestore(str(w, "id")); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	c.workspaceRuns[str(w, "id")] = id
 	c.runs[id] = cancel
@@ -372,15 +408,17 @@ func (c *Core) startRun(p Doc, workflowID string) (any, error) {
 		cleanup()
 		return nil, e
 	}
-	session["updatedAt"] = store.Now()
-	if str(session, "title") == "New conversation" {
-		title := []rune(prompt)
-		if len(title) > 60 {
-			title = append(title[:60], '…')
+	if _, e = c.Store.Update("session", str(session, "id"), func(current Doc) error {
+		current["updatedAt"] = store.Now()
+		if str(current, "title") == "New conversation" {
+			title := []rune(prompt)
+			if len(title) > 60 {
+				title = append(title[:60], '…')
+			}
+			current["title"] = string(title)
 		}
-		session["title"] = string(title)
-	}
-	if e = c.Store.Put("session", session); e != nil {
+		return nil
+	}); e != nil {
 		cleanup()
 		return nil, e
 	}
@@ -863,6 +901,11 @@ func (c *Core) executeRun(ctx context.Context, run, snapshot Doc, req engine.Req
 			}
 		}
 	} else {
+		if snapshot["captureMemory"] == true {
+			ctx = engine.WithPreCompactionObserver(ctx, func(captureCtx context.Context, turns []string) error {
+				return c.suggestMemoryFacts(captureCtx, str(w, "id"), str(run, "sessionId"), turns)
+			})
+		}
 		result, e = eng.Run(ctx, req, emit, executor)
 	}
 	journal.Close()
@@ -1074,6 +1117,10 @@ func (c *Core) resumeRun(id string) (any, error) {
 	if c.workspaceRuns[str(w, "id")] != "" {
 		c.mu.Unlock()
 		return nil, errors.New("Workspace already has active work")
+	}
+	if err := c.requireSettledWorkspaceRestore(str(w, "id")); err != nil {
+		c.mu.Unlock()
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	if !req.Deadline.IsZero() {

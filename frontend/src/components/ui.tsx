@@ -67,6 +67,7 @@ export function Modal({
   description,
   children,
   wide = false,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onClose: () => void;
@@ -74,12 +75,16 @@ export function Modal({
   description?: string;
   children: ReactNode;
   wide?: boolean;
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="modal-overlay" />
-        <DialogPrimitive.Content className={cn("modal", wide && "modal-wide")}>
+        <DialogPrimitive.Content
+          className={cn("modal", wide && "modal-wide")}
+          onCloseAutoFocus={onCloseAutoFocus}
+        >
           <div className="modal-heading">
             <div>
               <DialogPrimitive.Title>{title}</DialogPrimitive.Title>

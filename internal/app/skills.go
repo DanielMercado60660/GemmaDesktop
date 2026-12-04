@@ -33,6 +33,12 @@ func (c *Core) importSkill(p Doc) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.skillGuard.Lock()
+	defer c.skillGuard.Unlock()
+	return c.installSkillPack(pack, source, nil)
+}
+
+func (c *Core) installSkillPack(pack engine.SkillPackage, source string, lineage Doc) (Doc, error) {
 	id := pack.Digest
 	if old, e := c.Store.Get("skill", id); e == nil {
 		if old["archived"] != true {
@@ -51,7 +57,7 @@ func (c *Core) importSkill(p Doc) (any, error) {
 		return nil, e
 	}
 	parent := filepath.Join(c.DataDir, "skills")
-	if err = os.MkdirAll(parent, 0700); err != nil {
+	if err := os.MkdirAll(parent, 0700); err != nil {
 		return nil, err
 	}
 	temp, err := os.MkdirTemp(parent, ".import-")
@@ -96,6 +102,9 @@ func (c *Core) importSkill(p Doc) (any, error) {
 		}
 	}
 	d := Doc{"id": id, "version": 1, "name": pack.Name, "description": pack.Description, "digest": pack.Digest, "path": dir, "sourcePath": source, "files": files, "bytes": bytes, "createdAt": store.Now(), "archived": false, "authority": "Instruction and resource data only; scripts require governed execution"}
+	for key, value := range lineage {
+		d[key] = value
+	}
 	if err = c.registerSkillArtifacts(pack); err != nil {
 		return nil, err
 	}
@@ -113,6 +122,8 @@ func verifySkillDirectory(dir, digest string) error {
 	return nil
 }
 func (c *Core) archiveSkill(id string) (any, error) {
+	c.skillGuard.Lock()
+	defer c.skillGuard.Unlock()
 	return c.Store.Update("skill", id, func(d Doc) error { d["archived"] = true; return nil })
 }
 func (c *Core) openArtifact(id string, reveal bool) (any, error) {

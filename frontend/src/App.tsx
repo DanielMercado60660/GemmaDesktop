@@ -30,6 +30,10 @@ import {
   Search,
   X,
   FileCode2,
+  FileSearch,
+  BookmarkPlus,
+  GitFork,
+  Brain,
   TerminalSquare,
   GitCompareArrows,
   Activity,
@@ -50,6 +54,10 @@ import {
 } from "lucide-react";
 import { api } from "./bridge";
 import { Orb, SafeMarkdown } from "./components/ChatPrimitives";
+import ArtifactReview, { type ReviewInput } from "./components/ArtifactReview";
+import ChatModelPicker from "./components/ChatModelPicker";
+import ConversationArtifacts from "./components/ConversationArtifacts";
+import { artifactsForConversation } from "./lib/artifactPreview";
 import {
   createRefreshCoordinator,
   cacheSession,
@@ -86,6 +94,7 @@ import {
   createComposerStore,
   submitDraft,
   type StoredDraft,
+  type ComposerSelection,
 } from "./lib/composer";
 import { checkContract, parseCheckCommand } from "./lib/checkCommand";
 import RunReceipt from "./components/RunReceipt";
@@ -99,11 +108,16 @@ import {
   activeStatuses,
   type State,
   type Session,
+  type ChatModelPreference,
   type Message,
   type Event,
   type Approval,
   type Run,
+  type Artifact,
 } from "./types";
+import TurnSkillPicker, { type TurnSkill } from "./components/TurnSkillPicker";
+import RunTuning from "./components/RunTuning";
+import WorkspaceRestore from "./components/WorkspaceRestore";
 import {
   Button,
   Modal,
@@ -126,6 +140,7 @@ const FilePane = lazy(() => import("./components/FilePane"));
 const TerminalPane = lazy(() => import("./components/TerminalPane"));
 const Workflows = lazy(() => import("./Workflows"));
 const VideoPane = lazy(() => import("./components/VideoPane"));
+const MemoryPane = lazy(() => import("./components/MemoryPane"));
 type View =
   | "chat"
   | "agents"
@@ -136,7 +151,7 @@ type View =
   | "artifacts"
   | "settings"
   | "lab";
-type WorkTab = "chat" | "files" | "changes" | "terminal" | "video";
+type WorkTab = "chat" | "files" | "changes" | "terminal" | "video" | "memory";
 const navigation: [View, string, typeof Bot][] = [
   ["chat", "Chats", MessageSquare],
   ["agents", "Agents", Bot],
@@ -508,6 +523,11 @@ export default function App() {
     ),
   );
   const { workspaceId, sessionId } = composer.selection();
+  const [turnSkill, setTurnSkill] = useState<{
+    skill: TurnSkill;
+    owner: ReturnType<typeof composer.selection>;
+    agentId: string;
+  }>();
   const { text: prompt, attachments, focusedRunId } = composer.read();
   const sending = composer.isSending();
   const draftStatus = composer.persistenceStatus();
@@ -574,8 +594,33 @@ export default function App() {
     [commandOpen, setCommandOpen] = useState(false),
     [commandQuery, setCommandQuery] = useState("");
   const [approvalInbox, setApprovalInbox] = useState(false);
+  const [savingArtifact, setSavingArtifact] = useState("");
+  const [forkingMessage, setForkingMessage] = useState("");
+  const savedArtifactMessages = useMemo(
+    () =>
+      new Set(
+        state.artifacts
+          .map((artifact) => artifact.sourceMessageId)
+          .filter(Boolean),
+      ),
+    [state.artifacts],
+  );
+  const [reviewTarget, setReviewTarget] = useState<{
+    input: ReviewInput;
+    owner: ComposerSelection;
+    draftRevision?: number;
+    agentId?: string;
+    model: string;
+    chatModel?: ChatModelPreference;
+  }>();
+  const reviewReturnFocus = useRef<HTMLElement | null>(null);
+  const [modelPickerOwner, setModelPickerOwner] = useState<ComposerSelection>();
+  const modelReturnFocus = useRef<HTMLElement | null>(null);
+  const [newChatModels, setNewChatModels] = useState<
+    Record<string, ChatModelPreference | undefined>
+  >({});
+  const [savingModelIds, setSavingModelIds] = useState(new Set<string>());
   const [agentId, setAgentId] = useState(""),
-    [model, setModel] = useState(""),
     [attachmentModal, setAttachmentModal] = useState(false),
     [attachmentPath, setAttachmentPath] = useState("");
   const stateRef = useRef(state),
@@ -608,6 +653,29 @@ export default function App() {
         runs.some((r) => r.id === a.runId) &&
         ["pending", "waiting", ""].includes(a.status || ""),
     );
+  const conversationArtifacts = useMemo(
+    () =>
+      artifactsForConversation(state.artifacts, runs, workspaceId, sessionId),
+    [state.artifacts, runs, workspaceId, sessionId],
+  );
+  const completedRunIds = useMemo(
+    () =>
+      new Set(
+        runs
+          .filter((item) => item.status === "completed" && !item.incomplete)
+          .map((item) => item.id),
+      ),
+    [runs],
+  );
+  const runFiles = useMemo(
+    () =>
+      run
+        ? conversationArtifacts.filter(
+            (artifact) => artifact.runId === run.id && artifact.path,
+          )
+        : [],
+    [conversationArtifacts, run],
+  );
   const pendingApprovals = state.approvals.filter((a) =>
     ["pending", "waiting", ""].includes(a.status || ""),
   );
@@ -919,7 +987,7 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", preventUnload);
   }, [dirtyFile, dirtyWorkflow, composer]);
   useEffect(() => {
-    if (!hydrated || sending || backendError) return;
+    if (!hydrated || sending || forkingMessage || backendError) return;
     const restored = restoreSelection(
       state.workspaces,
       state.sessions,
@@ -934,6 +1002,7 @@ export default function App() {
     workspaceId,
     sessionId,
     sending,
+    forkingMessage,
     backendError,
   ]);
   useEffect(() => {
@@ -967,9 +1036,10 @@ export default function App() {
   useEffect(() => {
     if (sticky.current && scrollRef.current)
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [messages, events, approvals]);
+  }, [messages, events, approvals, conversationArtifacts]);
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
+      if (modelPickerOwner && composer.isCurrent(modelPickerOwner)) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
         setCommandOpen((o) => !o);
@@ -992,7 +1062,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, [workspaceId, working, commandOpen, dirtyFile]);
+  }, [workspaceId, working, commandOpen, dirtyFile, composer, modelPickerOwner]);
   const action: Action = async <T,>(method: string, params: unknown = {}) => {
     try {
       const result = await api<T>(method, params);
@@ -1003,6 +1073,57 @@ export default function App() {
       return undefined;
     }
   };
+  async function saveResponseArtifact(message: Message) {
+    if (savingArtifact) return;
+    const owner = composer.selection();
+    setSavingArtifact(message.id);
+    try {
+      const saved = await action<Artifact>("artifact.saveMessage", {
+        sessionId: message.sessionId,
+        messageId: message.id,
+      });
+      if (saved && composer.isCurrent(owner)) {
+        setToast({ message: "Saved to conversation artifacts", error: false });
+        sticky.current = true;
+        requestAnimationFrame(() => {
+          if (scrollRef.current && composer.isCurrent(owner))
+            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        });
+      }
+    } finally {
+      setSavingArtifact("");
+    }
+  }
+  async function forkConversation(message: Message) {
+    if (forkingMessage) return;
+    const owner = composer.selection();
+    setForkingMessage(message.id);
+    try {
+      const branch = await api<Session>("session.fork", {
+        sessionId: message.sessionId,
+        messageId: message.id,
+      });
+      if (!branch?.id || branch.workspaceId !== owner.workspaceId)
+        throw new Error(
+          "The service returned a branch for a different workspace.",
+        );
+      setState((current) =>
+        current.sessions.some((s) => s.id === branch.id)
+          ? current
+          : { ...current, sessions: [...current.sessions, branch] },
+      );
+      if (composer.isCurrent(owner)) {
+        sticky.current = true;
+        selectConversation(owner.workspaceId, branch.id);
+        setToast({ message: "Conversation branch created", error: false });
+      }
+      await refresh(true);
+    } catch (error) {
+      reportError((error as Error).message);
+    } finally {
+      setForkingMessage("");
+    }
+  }
   async function newSession() {
     if (!(await mayLeaveFile())) return;
     if (!workspaceId) {
@@ -1035,6 +1156,14 @@ export default function App() {
     }
   }
   async function send() {
+    if (reviewCommand) {
+      if (canReview && draftStatus.loaded && !draftStatus.conflict)
+        launchReview(
+          { text: reviewCommand[1] ?? "" },
+          composer.read().revision,
+        );
+      return;
+    }
     if (!canSend) return;
     if (
       !prompt.trim() ||
@@ -1047,7 +1176,8 @@ export default function App() {
       return;
     const submission = composer.begin({
       agentId: effectiveAgentId,
-      model: selectedProfile.effective ? selectedModel : model || undefined,
+      model: selectedProfile.effective ? selectedModel : explicitModel,
+      skillId: selectedTurnSkill?.id,
       ...(check.ok && check.argv.length && !focusedRunId
         ? { verificationContract: checkContract(check.argv) }
         : {}),
@@ -1055,7 +1185,11 @@ export default function App() {
     if (!submission) return;
     try {
       await submitDraft(composer, submission, {
-        createSession: (params) => api<Session>("session.create", params),
+        createSession: (params) =>
+          api<Session>("session.create", {
+            ...params,
+            ...(newChatModel ? { chatModel: newChatModel } : {}),
+          }),
         startRun: (params) =>
           submission.focusedRunId
             ? api("context.focus", {
@@ -1064,6 +1198,12 @@ export default function App() {
               })
             : api("run.start", params),
       });
+      if (!submission.sessionId)
+        clearNewChatModel(submission.workspaceId, newChatModel);
+      if (submission.skillId)
+        setTurnSkill((current) =>
+          current === turnSkill ? undefined : current,
+        );
       if (
         composer.selection().workspaceId === submission.workspaceId &&
         composer.selection().sessionId === submission.sessionId
@@ -1113,15 +1253,26 @@ export default function App() {
   const hasStreamMessage =
     run && messages.some((m) => m.role === "assistant" && m.runId === run.id);
   const selectedAgent = state.agents.find((a) => a.id === effectiveAgentId);
+  const selectedTurnSkill =
+    turnSkill &&
+    !focusedRunId &&
+    turnSkill.agentId === effectiveAgentId &&
+    composer.isCurrent(turnSkill.owner)
+      ? turnSkill.skill
+      : undefined;
   const selectedProfile = completionProfile(
     state,
     workspaceId,
     effectiveAgentId,
   );
-  const selectedModel = selectedProfile.effective
-    ? selectedProfile.model
-    : model || selectedProfile.model;
   const selectedRuntime = selectedProfile.runtimeId;
+  const newChatModel = newChatModels[workspaceId];
+  const chatModel = sessionId ? session?.chatModel : newChatModel;
+  const explicitModel =
+    !selectedProfile.effective && chatModel?.runtimeId === selectedRuntime
+      ? chatModel.model
+      : undefined;
+  const selectedModel = explicitModel || selectedProfile.model;
   const selectedModels = completionModels(state, selectedRuntime);
   const selectedModelRecord = selectedModels.find(
     (m) => m.name === selectedModel,
@@ -1141,22 +1292,164 @@ export default function App() {
         selectedRuntime,
         selectedProfile.contextSize,
       );
-  const canSend =
+  const modelSaving = savingModelIds.has(sessionId);
+  const modelPickerOpen =
+    !!modelPickerOwner && composer.isCurrent(modelPickerOwner);
+  const modelLock = selectedProfile.effective
+    ? readiness.action === "profile"
+      ? readiness.reason
+      : "The workspace's qualified profile fixes the model. Manage the profile in Harness Lab."
+    : working || sending
+      ? "Wait for the current run to stop before switching models."
+      : undefined;
+  const useChatModelPicker = view === "chat" && tab === "chat" && !!workspace;
+
+  function openModelPicker(trigger: HTMLElement) {
+    modelReturnFocus.current = trigger;
+    setModelPickerOwner(composer.selection());
+  }
+
+  function clearNewChatModel(
+    workspace: string,
+    choice: ChatModelPreference | undefined,
+  ) {
+    if (!choice) return;
+    setNewChatModels((current) => {
+      if (current[workspace] !== choice) return current;
+      const next = { ...current };
+      delete next[workspace];
+      return next;
+    });
+  }
+
+  async function selectChatModel(name: string) {
+    if (!modelPickerOpen || modelLock || modelSaving) return;
+    if (
+      name &&
+      !completionReadiness(
+        state,
+        name,
+        selectedRuntime,
+        selectedProfile.contextSize,
+      ).ready
+    )
+      return;
+    if (name === explicitModel || (!name && !chatModel)) return;
+    const choice = name ? { model: name, runtimeId: selectedRuntime } : null;
+    if (!sessionId) {
+      if (choice)
+        setNewChatModels((current) => ({ ...current, [workspaceId]: choice }));
+      else clearNewChatModel(workspaceId, newChatModel);
+      return;
+    }
+    setSavingModelIds((current) => new Set(current).add(sessionId));
+    try {
+      await api<Session>("session.model.save", {
+        workspaceId,
+        sessionId,
+        chatModel: choice,
+      });
+      await refresh(true);
+    } catch (error) {
+      reportError(
+        `Could not save the conversation model: ${(error as Error).message}`,
+      );
+    } finally {
+      setSavingModelIds((current) => {
+        const next = new Set(current);
+        next.delete(sessionId);
+        return next;
+      });
+    }
+  }
+
+  const pickerModels = modelPickerOpen
+    ? [
+        ...selectedModels.filter(isCompletionModel).map((item) => ({
+          name: item.name,
+          detail: [
+            item.parameterSize,
+            item.quantization,
+            item.loaded ? "Loaded" : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          unavailableReason:
+            completionReadiness(
+              state,
+              item.name,
+              selectedRuntime,
+              selectedProfile.contextSize,
+            ).reason || undefined,
+        })),
+        ...(explicitModel &&
+        !selectedModels.some(
+          (item) => item.name === explicitModel && isCompletionModel(item),
+        )
+          ? [{ name: explicitModel, unavailableReason: readiness.reason }]
+          : []),
+      ]
+    : [];
+  const runtimeLabel =
+    selectedRuntime === "ollama-default"
+      ? "Ollama"
+      : state.managedRuntime?.catalog.find(
+            (item) => item.id === selectedRuntime,
+          )?.provider === "omlx"
+        ? "oMLX"
+        : "MLX";
+  const reviewCommand = /^\/egm-review(?:\s+([\s\S]*))?$/.exec(
+    prompt.trimStart(),
+  );
+  const canReview =
     !!workspace &&
     readiness.ready &&
-    draftStatus.loaded &&
-    !draftStatus.conflict &&
-    focusValid &&
-    (!!focusedRunId || check.ok) &&
-    !!prompt.trim() &&
+    completionSelected &&
+    !modelSaving &&
     !working &&
-    !sessionLoading &&
-    !sessionError &&
     !sending &&
-    completionSelected;
+    !sessionLoading &&
+    !sessionError;
+  const canSend = reviewCommand
+    ? canReview && draftStatus.loaded && !draftStatus.conflict
+    : !!workspace &&
+      readiness.ready &&
+      draftStatus.loaded &&
+      !modelSaving &&
+      !draftStatus.conflict &&
+      focusValid &&
+      (!!focusedRunId || check.ok) &&
+      !!prompt.trim() &&
+      !working &&
+      !sessionLoading &&
+      !sessionError &&
+      !sending &&
+      completionSelected;
+  function launchReview(input: ReviewInput, draftRevision?: number) {
+    if (!canReview) return;
+    const focused = document.activeElement;
+    reviewReturnFocus.current =
+      focused instanceof HTMLElement &&
+      focused !== document.body &&
+      !focused.closest("[role=dialog]")
+        ? focused
+        : composerRef.current;
+    setReviewTarget({
+      input,
+      owner: composer.selection(),
+      draftRevision,
+      agentId: effectiveAgentId || undefined,
+      model: selectedModel,
+      chatModel,
+    });
+  }
+  function openArtifactReview(artifact: Artifact) {
+    launchReview({ artifactId: artifact.id, name: artifact.name });
+  }
   async function navigate(v: View) {
     if (v !== view && !(await mayLeaveFile())) return;
     setView(v);
+    setModelPickerOwner(undefined);
     setCommandOpen(false);
     setCommandQuery("");
   }
@@ -1426,9 +1719,28 @@ export default function App() {
             </span>
           </div>
           <div className="titlebar-right">
-            <button className="model-top" onClick={() => navigate("models")}>
+            <button
+              className="model-top"
+              aria-haspopup={useChatModelPicker ? "dialog" : undefined}
+              aria-expanded={useChatModelPicker ? modelPickerOpen : undefined}
+              aria-label={
+                useChatModelPicker
+                  ? `Chat model: ${selectedModel || "Choose a model"}`
+                  : "Manage models"
+              }
+              disabled={useChatModelPicker && modelSaving}
+              onClick={(event) =>
+                useChatModelPicker
+                  ? openModelPicker(event.currentTarget)
+                  : navigate("models")
+              }
+            >
               <Cpu size={14} />
-              <span>{state.settings.defaultModel || "Choose a model"}</span>
+              <span>
+                {(useChatModelPicker
+                  ? selectedModel
+                  : state.settings.defaultModel) || "Choose a model"}
+              </span>
               <ChevronDown size={12} />
             </button>
             {view === "chat" && tab !== "video" && (
@@ -1536,6 +1848,7 @@ export default function App() {
                     ["changes", "Changes", GitCompareArrows],
                     ["terminal", "Terminal", TerminalSquare],
                     ["video", "Video", Film],
+                    ["memory", "Memory", Brain],
                   ] as const
                 ).map(([id, label, Icon]) => ({
                   id,
@@ -1591,7 +1904,9 @@ export default function App() {
                       </div>
                     }
                   >
-                    {tab === "video" ? (
+                    {tab === "memory" ? (
+                      <MemoryPane key={workspaceId} workspaceId={workspaceId} />
+                    ) : tab === "video" ? (
                       <VideoPane
                         key={workspaceId}
                         workspaceId={workspaceId}
@@ -1646,7 +1961,10 @@ export default function App() {
                           <LoaderCircle className="spin" />
                           Opening conversation…
                         </div>
-                      ) : !messages.length && !streamed && !working ? (
+                      ) : !messages.length &&
+                        !streamed &&
+                        !working &&
+                        !conversationArtifacts.length ? (
                         <div className="welcome">
                           <div className="welcome-art">
                             <div className="orbit-ring ring-one" />
@@ -1654,18 +1972,12 @@ export default function App() {
                             <div className="orbit-ring ring-three" />
                             <Orb large />
                           </div>
-                          <span className="eyebrow">
-                            A WORKSPACE FOR YOUR IDEAS
-                          </span>
                           <h1>
-                            Make something
-                            <br />
-                            <span>worth making.</span>
+                            Work with <span>Gemma</span>
                           </h1>
                           <p>
-                            Think it through. Build it out. Let Gemma
-                            <br className="wide-only" /> work alongside you,
-                            right here on your Mac.
+                            Ask questions, make changes, or review a plan with a
+                            local model.
                           </p>
                           {!workspace ? (
                             <Button
@@ -1695,8 +2007,8 @@ export default function App() {
                                 },
                                 {
                                   icon: GitCompareArrows,
-                                  title: "Review recent changes",
-                                  text: "Review the working tree changes in this project and identify concrete problems or missing verification.",
+                                  title: "Review a plan or diff",
+                                  text: "",
                                 },
                                 {
                                   icon: BookOpen,
@@ -1707,8 +2019,10 @@ export default function App() {
                                 <button
                                   key={title}
                                   onClick={() => {
-                                    setPrompt(text);
-                                    composerRef.current?.focus();
+                                    if (text) {
+                                      setPrompt(text);
+                                      composerRef.current?.focus();
+                                    } else launchReview({ text: "" });
                                   }}
                                 >
                                   <Icon size={18} />
@@ -1718,16 +2032,23 @@ export default function App() {
                               ))}
                             </div>
                           )}
-                          <div className="welcome-caption">
-                            <ShieldCheck size={12} />
-                            Local models. Visible work. You stay in control.
-                          </div>
                         </div>
                       ) : (
                         <div className="conversation">
                           <div className="conversation-intro">
                             <span>{session?.title || "Conversation"}</span>
-                            <small>{workspace?.name}</small>
+                            <small>
+                              {session?.parentSessionId
+                                ? "Branched conversation"
+                                : workspace?.name}
+                            </small>
+                            {session?.parentRunId && (
+                              <WorkspaceRestore
+                                key={session.id}
+                                sessionId={session.id}
+                                busy={working}
+                              />
+                            )}
                           </div>
                           {sessionCache.current.get(sessionId)?.hasMore && (
                             <p className="muted small">
@@ -1816,6 +2137,57 @@ export default function App() {
                                       run={runs.find((r) => r.id === m.runId)}
                                     />
                                   )}
+                                  {m.role === "assistant" &&
+                                    !m.incomplete &&
+                                    (!m.runId ||
+                                      completedRunIds.has(m.runId)) &&
+                                    m.content.trim() && (
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        className="save-response-artifact"
+                                        aria-label={
+                                          savedArtifactMessages.has(m.id)
+                                            ? "Response saved as artifact"
+                                            : "Save response as artifact"
+                                        }
+                                        title={
+                                          savedArtifactMessages.has(m.id)
+                                            ? "Saved to conversation artifacts"
+                                            : "Save response as artifact"
+                                        }
+                                        disabled={
+                                          !!savingArtifact ||
+                                          savedArtifactMessages.has(m.id)
+                                        }
+                                        loading={savingArtifact === m.id}
+                                        onClick={() =>
+                                          void saveResponseArtifact(m)
+                                        }
+                                      >
+                                        {savedArtifactMessages.has(m.id) ? (
+                                          <Check size={13} />
+                                        ) : (
+                                          <BookmarkPlus size={13} />
+                                        )}
+                                      </Button>
+                                    )}
+                                  {m.role === "assistant" &&
+                                    !m.incomplete &&
+                                    (!m.runId ||
+                                      completedRunIds.has(m.runId)) && (
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        aria-label="Branch from this reply"
+                                        title="Branch from this reply"
+                                        disabled={!!forkingMessage}
+                                        loading={forkingMessage === m.id}
+                                        onClick={() => void forkConversation(m)}
+                                      >
+                                        <GitFork size={13} />
+                                      </Button>
+                                    )}
                                   <Button
                                     size="icon"
                                     variant="ghost"
@@ -1923,6 +2295,17 @@ export default function App() {
                               </div>
                             </div>
                           )}
+                          {run &&
+                            !working &&
+                            (run.status === "failed" ||
+                              run.incomplete ||
+                              run.verification === "unverified") && (
+                              <RunTuning
+                                key={run.id}
+                                run={run}
+                                action={action}
+                              />
+                            )}
                           {run?.status === "interrupted" && run.resumable && (
                             <div className="notice">
                               <ShieldCheck size={18} />
@@ -1977,6 +2360,15 @@ export default function App() {
                             </div>
                           )}
                           {!hasStreamMessage && <RunReceipt run={run} />}
+                          <ConversationArtifacts
+                            key={`${workspaceId}:${sessionId}`}
+                            artifacts={conversationArtifacts}
+                            action={action}
+                            theme={state.settings.theme}
+                            onReview={
+                              canReview ? openArtifactReview : undefined
+                            }
+                          />
                         </div>
                       )}
                     </div>
@@ -2133,6 +2525,41 @@ export default function App() {
                             >
                               <Paperclip size={17} />
                             </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label="Review a plan or diff"
+                              title="Review a plan or diff (/egm-review)"
+                              onClick={() => launchReview({ text: "" })}
+                              disabled={!canReview}
+                            >
+                              <FileSearch size={16} />
+                            </Button>
+                            {workspace && state.skills.length > 0 && (
+                              <TurnSkillPicker
+                                key={`${composer.selection().generation}:${effectiveAgentId}`}
+                                workspaceId={workspaceId}
+                                agentId={effectiveAgentId}
+                                value={selectedTurnSkill}
+                                disabled={
+                                  working ||
+                                  sending ||
+                                  !!focusedRunId ||
+                                  !!selectedProfile.effective
+                                }
+                                onChange={(skill) =>
+                                  setTurnSkill(
+                                    skill
+                                      ? {
+                                          skill,
+                                          owner: composer.selection(),
+                                          agentId: effectiveAgentId,
+                                        }
+                                      : undefined,
+                                  )
+                                }
+                              />
+                            )}
                             <button
                               type="button"
                               className={cn(
@@ -2175,10 +2602,7 @@ export default function App() {
                               aria-label="Agent"
                               disabled={!!focusedRunId}
                               value={focusedRunId ? effectiveAgentId : agentId}
-                              onChange={(e) => {
-                                setAgentId(e.target.value);
-                                setModel("");
-                              }}
+                              onChange={(e) => setAgentId(e.target.value)}
                             >
                               <option value="">Default agent</option>
                               {state.agents.map((a) => (
@@ -2189,35 +2613,25 @@ export default function App() {
                             </select>
                           </div>
                           <div className="composer-send">
-                            <select
+                            <button
+                              type="button"
+                              className="composer-model"
                               aria-label="Model for this conversation"
-                              disabled={!!selectedProfile.effective}
-                              title={
-                                selectedProfile.effective
-                                  ? "This workspace profile freezes its model. Restore the previous profile in Harness Lab to change it."
-                                  : undefined
+                              aria-haspopup="dialog"
+                              aria-expanded={modelPickerOpen}
+                              disabled={!workspace || modelSaving}
+                              title={modelLock || selectedModel}
+                              onClick={(event) =>
+                                openModelPicker(event.currentTarget)
                               }
-                              value={selectedModel}
-                              onChange={(e) => setModel(e.target.value)}
                             >
-                              {!selectedModels.some(
-                                (m) =>
-                                  m.name === selectedModel &&
-                                  isCompletionModel(m),
-                              ) && (
-                                <option disabled={!completionSelected}>
-                                  {selectedModel}
-                                  {completionSelected
-                                    ? ""
-                                    : " (not a chat model)"}
-                                </option>
-                              )}
-                              {selectedModels
-                                .filter(isCompletionModel)
-                                .map((m) => (
-                                  <option key={m.name}>{m.name}</option>
-                                ))}
-                            </select>
+                              <span>
+                                {modelSaving
+                                  ? "Saving model…"
+                                  : selectedModel || "Choose model"}
+                              </span>
+                              <ChevronDown size={12} aria-hidden="true" />
+                            </button>
                             {working ? (
                               <Button
                                 size="icon"
@@ -2530,24 +2944,21 @@ export default function App() {
                           </div>
                         </div>
                       )}
-                      {state.artifacts.filter((a) => a.runId === run?.id)
-                        .length > 0 && (
+                      {runFiles.length > 0 && (
                         <div className="inspector-artifacts">
                           <h3>From this run</h3>
-                          {state.artifacts
-                            .filter((a) => a.runId === run?.id)
-                            .map((a) => (
-                              <button
-                                key={a.id}
-                                onClick={() =>
-                                  action("artifact.open", { id: a.id })
-                                }
-                              >
-                                <FileBox size={15} />
-                                <span>{a.name}</span>
-                                <ArrowUpRight size={12} />
-                              </button>
-                            ))}
+                          {runFiles.map((a) => (
+                            <button
+                              key={a.id}
+                              onClick={() =>
+                                action("artifact.open", { id: a.id })
+                              }
+                            >
+                              <FileBox size={15} />
+                              <span>{a.name}</span>
+                              <ArrowUpRight size={12} />
+                            </button>
+                          ))}
                         </div>
                       )}
                       <div className="inspector-bottom">
@@ -2566,6 +2977,66 @@ export default function App() {
           </div>
         )}
       </div>
+      <ChatModelPicker
+        open={modelPickerOpen && useChatModelPicker}
+        onOpenChange={(open) => {
+          if (!open) setModelPickerOwner(undefined);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const trigger = modelReturnFocus.current;
+          if (trigger?.isConnected && !trigger.matches(":disabled"))
+            trigger.focus();
+          else composerRef.current?.focus();
+        }}
+        runtimeLabel={runtimeLabel}
+        selectedModel={modelLock ? selectedModel : explicitModel || ""}
+        defaultModel={selectedProfile.model}
+        defaultUnavailableReason={
+          modelPickerOpen
+            ? completionReadiness(
+                state,
+                selectedProfile.model,
+                selectedRuntime,
+                selectedProfile.contextSize,
+              ).reason
+            : undefined
+        }
+        models={pickerModels}
+        lockedReason={modelLock}
+        onSelect={(name) => void selectChatModel(name)}
+        onManageModels={() => void navigate("models")}
+      />
+      {reviewTarget && (
+        <ArtifactReview
+          input={reviewTarget.input}
+          workspaceId={reviewTarget.owner.workspaceId}
+          sessionId={reviewTarget.owner.sessionId}
+          model={reviewTarget.model}
+          agentId={reviewTarget.agentId}
+          chatModel={reviewTarget.chatModel}
+          onClose={() => setReviewTarget(undefined)}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const trigger = reviewReturnFocus.current;
+            if (trigger?.isConnected) trigger.focus();
+            else composerRef.current?.focus();
+          }}
+          onError={reportError}
+          onSaved={(savedSessionId) => {
+            const { owner, draftRevision, chatModel } = reviewTarget;
+            if (!owner.sessionId)
+              clearNewChatModel(owner.workspaceId, chatModel);
+            if (composer.isCurrent(owner)) {
+              if (draftRevision === composer.read().revision) setPrompt("");
+              if (!owner.sessionId)
+                selectConversation(owner.workspaceId, savedSessionId);
+              sticky.current = true;
+            }
+            void refresh(true);
+          }}
+        />
+      )}
       {toast && (
         <div
           className={`toast ${toast.error ? "toast-error" : ""}`}

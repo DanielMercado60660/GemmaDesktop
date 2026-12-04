@@ -26,38 +26,41 @@ import (
 
 type Doc = store.Doc
 type Core struct {
-	Store         *store.Store
-	DataDir       string
-	ctx           context.Context
-	cancel        context.CancelFunc
-	mu            sync.Mutex
-	wg            sync.WaitGroup
-	closeOnce     sync.Once
-	closeErr      error
-	lockFile      *os.File
-	client        *inference.Client
-	inferenceGate *inference.AdmissionGate
-	managed       *runtimes.Manager
-	runtimeGuard  sync.Mutex
+	Store             *store.Store
+	DataDir           string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	mu                sync.Mutex
+	wg                sync.WaitGroup
+	closeOnce         sync.Once
+	closeErr          error
+	lockFile          *os.File
+	client            *inference.Client
+	inferenceGate     *inference.AdmissionGate
+	managed           *runtimes.Manager
+	runtimeGuard      sync.Mutex
+	skillGuard        sync.Mutex
 	runs              map[string]context.CancelFunc
 	workspaceRuns     map[string]string
 	approvals         map[string]chan bool
 	runApprovalScopes map[string]map[string]bool
-	pulls         map[string]context.CancelFunc
-	evals         map[string]context.CancelFunc
-	pullState     map[string]Doc
-	runtime       Doc
-	models        []Doc
-	extension     *extensions
-	videoGuard    sync.Mutex
-	videos        *media.Manager
-	videoAccess   *videoMediaAccess
-	harness       *harness.Manager
-	liveMu        sync.Mutex
-	liveSubs      map[chan LiveEvent]struct{}
-	PickFolder    func() (string, error)
-	OpenPath      func(path string, reveal bool) error
-	OpenURL       func(url string) error
+	pulls             map[string]context.CancelFunc
+	evals             map[string]context.CancelFunc
+	artifactReviews   map[string]*artifactReviewJob
+	pullState         map[string]Doc
+	runtime           Doc
+	models            []Doc
+	extension         *extensions
+	videoGuard        sync.Mutex
+	videos            *media.Manager
+	videoAccess       *videoMediaAccess
+	harness           *harness.Manager
+	liveMu            sync.Mutex
+	liveSubs          map[chan LiveEvent]struct{}
+	PickFolder        func() (string, error)
+	SaveMarkdown      ArtifactSaveDialog
+	OpenPath          func(path string, reveal bool) error
+	OpenURL           func(url string) error
 }
 
 func Open(dir string) (*Core, error) {
@@ -164,7 +167,12 @@ func Open(dir string) (*Core, error) {
 	// Recovery failure blocks Docker admission but keeps the application usable
 	// so its recorded error can be inspected and recovery retried explicitly.
 	_ = c.reconcileExecution(ctx)
+	_ = c.recoverWorkspaceRestores(ctx)
 	_ = c.reconcileHarnessCaches(ctx)
+	if e = c.recoverArena(ctx); e != nil {
+		_ = c.Close()
+		return nil, e
+	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -407,7 +415,21 @@ func (c *Core) Call(ctx context.Context, method string, p Doc) (any, error) {
 	if strings.HasPrefix(method, "execution.") {
 		return c.executionCall(ctx, method, p)
 	}
+	if strings.HasPrefix(method, "arena.") {
+		return c.arenaCall(ctx, method, p)
+	}
+	if strings.HasPrefix(method, "restore.") {
+		return c.restoreCall(ctx, method, p)
+	}
 	if strings.HasPrefix(method, "harness.") {
+		switch method {
+		case "harness.tuning.propose":
+			return c.proposeRunTuning(ctx, p)
+		case "harness.tuning.stage":
+			return c.stageRunTuning(ctx, p)
+		case "harness.tuning.reject":
+			return c.rejectRunTuning(ctx, p)
+		}
 		if method == "harness.diagnostics.exportArtifact" || method == "harness.evaluationsV2.exportArtifact" {
 			p = clone(p)
 			p["version"] = "v2"
@@ -463,22 +485,23 @@ func (c *Core) Call(ctx context.Context, method string, p Doc) (any, error) {
 		if c.workspaceRuns[str(p, "id")] != "" {
 			return nil, errors.New("Cancel the workspace's active run first")
 		}
+		if err := c.requireSettledWorkspaceRestore(str(p, "id")); err != nil {
+			return nil, err
+		}
 		if err := c.removeDrafts("workspaceId", str(p, "id")); err != nil {
 			return nil, err
 		}
 		return Doc{}, c.Store.Delete("workspace", str(p, "id"))
 	case "session.create":
-		if _, e := c.Store.Get("workspace", str(p, "workspaceId")); e != nil {
-			return nil, e
-		}
-		title := str(p, "title")
-		if title == "" {
-			title = "New conversation"
-		}
-		d := Doc{"id": store.ID(), "workspaceId": p["workspaceId"], "title": title, "createdAt": store.Now(), "updatedAt": store.Now()}
-		return d, c.Store.Put("session", d)
+		return c.createSession(p)
+	case "session.model.save":
+		return c.saveSessionModel(p)
 	case "session.get":
 		return c.getSessionPage(str(p, "id"), int64(number(p, "after", 0)), number(p, "limit", 1000), str(p, "messageCursor"))
+	case "session.fork":
+		return c.forkSession(ctx, p)
+	case "memory.list", "memory.settings", "memory.save", "memory.delete":
+		return c.memoryAction(ctx, method, p)
 	case "session.messages":
 		return c.earlierSessionMessages(p)
 	case "session.delete":
@@ -515,12 +538,40 @@ func (c *Core) Call(ctx context.Context, method string, p Doc) (any, error) {
 		return c.startRun(p, str(p, "id"))
 	case "skill.import":
 		return c.importSkill(p)
+	case "skill.choices":
+		return c.turnSkillChoices(p)
+	case "skill.starters":
+		return listStarterSkills()
+	case "skill.draft.create":
+		return c.createSkillDraft(p)
+	case "skill.draft.list":
+		return c.listSkillDrafts()
+	case "skill.draft.get":
+		return c.Store.Get("skill_draft", str(p, "id"))
+	case "skill.draft.template":
+		return c.skillDraftTemplate(str(p, "baseSkillId"))
+	case "skill.draft.approve", "skill.draft.reject":
+		return c.resolveSkillDraft(p, method == "skill.draft.approve")
 	case "skill.delete":
 		return c.archiveSkill(str(p, "id"))
 	case "artifact.open", "artifact.reveal":
 		return c.openArtifact(str(p, "id"), method == "artifact.reveal")
 	case "artifact.get":
 		return c.Store.Get("artifact", str(p, "id"))
+	case "artifact.saveMessage":
+		return c.saveMessageArtifact(ctx, p)
+	case "artifact.revise":
+		return c.reviseArtifact(ctx, p)
+	case "artifact.export":
+		return c.exportArtifactMarkdown(ctx, p)
+	case "egm.review":
+		return c.reviewArtifact(ctx, p)
+	case "egm.review.start":
+		return c.startArtifactReview(ctx, p)
+	case "egm.review.wait":
+		return c.waitArtifactReview(ctx, p)
+	case "egm.review.cancel":
+		return c.cancelArtifactReview(p)
 	case "diagnostics.export":
 		return c.diagnostics()
 	case "eval.start":
@@ -617,6 +668,21 @@ func (c *Core) deleteSession(id string) (any, error) {
 	for _, r := range runs {
 		if r["sessionId"] == id && active(str(r, "status")) {
 			return nil, errors.New("Cancel active runs before removing this chat")
+		}
+	}
+	// The reservation identifies the owner before the restore receipt is written.
+	for _, operation := range c.workspaceRuns {
+		if operation == workspaceRestorePrefix+id {
+			return nil, errors.New("Wait for the workspace restore before removing this chat")
+		}
+	}
+	restores, e := c.Store.ListScoped("workspace_restore", "sessionId", id)
+	if e != nil {
+		return nil, e
+	}
+	for _, restore := range restores {
+		if workspaceRestorePending(restore) {
+			return nil, errors.New("Recover the interrupted workspace restore before removing this chat")
 		}
 	}
 	messages, e := c.Store.ListScoped("message", "sessionId", id)

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "./bridge";
 import TabList from "./components/TabList";
+import ArenaPanel from "./components/ArenaPanel";
 import ReliabilityWorkbench from "./components/ReliabilityWorkbench";
 import {
   completionMetadataReadiness,
@@ -97,7 +98,13 @@ interface Promotion {
   previousId: string;
   createdAt: string;
 }
-type Tab = "compare" | "optimize" | "lessons" | "revisions" | "reliability";
+type Tab =
+  | "compare"
+  | "arena"
+  | "optimize"
+  | "lessons"
+  | "revisions"
+  | "reliability";
 
 export default function HarnessWorkbench({
   state,
@@ -236,6 +243,7 @@ export default function HarnessWorkbench({
           [
             "reliability",
             "compare",
+            "arena",
             "optimize",
             "lessons",
             "revisions",
@@ -251,6 +259,16 @@ export default function HarnessWorkbench({
         </p>
       )}
       {tab === "compare" && <div className="legacy-comparison">{compare}</div>}
+      {tab === "arena" && (
+        <ArenaPanel
+          key={workspaceId}
+          state={state}
+          action={action}
+          workspaceId={workspaceId}
+          sessionId={sessionId}
+          refreshKey={refreshKey}
+        />
+      )}
       {tab === "reliability" && (
         <ReliabilityWorkbench
           state={state}

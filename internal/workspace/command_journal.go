@@ -14,14 +14,16 @@ import (
 
 type journalChange struct {
 	CommandChange
-	BeforeMode uint32 `json:"beforeMode"`
-	AfterMode  uint32 `json:"afterMode"`
-	BeforeFile string `json:"beforeFile,omitempty"`
-	AfterFile  string `json:"afterFile,omitempty"`
+	BeforeMode  uint32 `json:"beforeMode"`
+	AfterMode   uint32 `json:"afterMode"`
+	BeforeFile  string `json:"beforeFile,omitempty"`
+	AfterFile   string `json:"afterFile,omitempty"`
+	KeepParents bool   `json:"keepParents,omitempty"`
 }
 type commandJournal struct {
 	Version            int             `json:"version"`
 	Workspace          string          `json:"workspace"`
+	WorkspaceIdentity  string          `json:"workspaceIdentity,omitempty"`
 	Status             string          `json:"status"`
 	Changes            []journalChange `json:"changes"`
 	Applied            int             `json:"applied"`
@@ -217,14 +219,25 @@ func PublishCommand(ctx context.Context, root, snapshot, journalDir string, base
 		out.Status = "conflict"
 		return out, ErrConflict
 	}
+	return commitCommandJournal(w, journalDir, j, out, nil)
+}
+
+func commitCommandJournal(w *Workspace, journalDir string, j commandJournal, out Publication, guard func(journalChange) error) (Publication, error) {
 	j.Status = "applying"
-	if e = saveCommandJournal(journalDir, j); e != nil {
+	if e := saveCommandJournal(journalDir, j); e != nil {
 		return out, e
 	}
 	// Publication is bounded and deliberately finishes/rolls back after it starts,
 	// even if the run context is subsequently cancelled.
 	for i, c := range j.Changes {
-		if e = applyJournalChange(w, journalDir, c, false); e != nil {
+		var e error
+		if guard != nil {
+			e = guard(c)
+		}
+		if e == nil {
+			e = applyJournalChange(w, journalDir, c, false)
+		}
+		if e != nil {
 			j.Error = e.Error()
 			_ = saveCommandJournal(journalDir, j)
 			if re := rollbackCommand(w, journalDir, &j); re != nil {
@@ -241,7 +254,7 @@ func PublishCommand(ctx context.Context, root, snapshot, journalDir string, base
 		}
 	}
 	j.Status = "committed"
-	if e = saveCommandJournal(journalDir, j); e != nil {
+	if e := saveCommandJournal(journalDir, j); e != nil {
 		out.Status = "recovery_required"
 		return out, e
 	}
@@ -292,7 +305,7 @@ func applyJournalChange(w *Workspace, dir string, c journalChange, reverse bool)
 			return errors.New("journal image integrity check failed")
 		}
 	}
-	if !deleting {
+	if !deleting && !c.KeepParents {
 		if e = commandEnsureParents(w, c.Path); e != nil {
 			return e
 		}
@@ -363,7 +376,7 @@ func rollbackCommand(w *Workspace, dir string, j *commandJournal) error {
 
 // RecoverCommandJournal rolls back an interrupted publication, only when every
 // current file still matches a journal before/after image. It never re-runs code.
-func RecoverCommandJournal(ctx context.Context, journalPath string) (Publication, error) {
+func RecoverCommandJournal(ctx context.Context, journalPath string, expectedWorkspace ...string) (Publication, error) {
 	out := Publication{JournalPath: journalPath}
 	f, e := os.Open(journalPath)
 	if e != nil {
@@ -383,6 +396,12 @@ func RecoverCommandJournal(ctx context.Context, journalPath string) (Publication
 	}
 	if j.Version != 1 || len(j.Changes) > CommandMaxChanges {
 		return out, errors.New("unsupported journal")
+	}
+	if len(expectedWorkspace) > 0 {
+		root, err := filepath.EvalSymlinks(expectedWorkspace[0])
+		if err != nil || root != j.Workspace {
+			return out, errors.New("restore journal does not match the recorded workspace")
+		}
 	}
 	if len(j.CreatedDirectories) > CommandMaxFiles {
 		return out, errors.New("journal directory count exceeds limit")
@@ -416,6 +435,12 @@ func RecoverCommandJournal(ctx context.Context, journalPath string) (Publication
 		return out, e
 	}
 	defer w.Close()
+	if j.WorkspaceIdentity != "" {
+		identity, err := w.RootIdentity()
+		if err != nil || identity != j.WorkspaceIdentity {
+			return out, errors.New("restore workspace was replaced since the journal was written")
+		}
+	}
 	if e = rollbackCommand(w, filepath.Dir(journalPath), &j); e != nil {
 		out.Status = "recovery_required"
 		return out, e

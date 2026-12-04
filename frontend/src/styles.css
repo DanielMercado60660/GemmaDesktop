@@ -1143,8 +1143,33 @@ code {
   box-shadow: none;
   border: 0;
 }
-.composer-send select {
+.composer-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   max-width: 185px;
+  height: 28px;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+}
+.composer-model:hover:not(:disabled),
+.composer-model[aria-expanded="true"] {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+.composer-model > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-model > svg {
+  flex-shrink: 0;
 }
 .composer-tools > .button {
   border: 1px solid var(--border);
@@ -3326,7 +3351,7 @@ code {
   .composer-controls select {
     max-width: 125px;
   }
-  .composer-send select {
+  .composer-model {
     max-width: 125px;
   }
   .work-tabs {

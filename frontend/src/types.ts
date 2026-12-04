@@ -12,6 +12,14 @@ export interface Session {
   title: string;
   createdAt: string;
   updatedAt: string;
+  parentSessionId?: string;
+  parentMessageId?: string;
+  parentRunId?: string;
+  chatModel?: ChatModelPreference;
+}
+export interface ChatModelPreference {
+  model: string;
+  runtimeId: string;
 }
 export interface Message {
   id: string;
@@ -21,6 +29,8 @@ export interface Message {
   createdAt: string;
   runId?: string;
   incomplete?: boolean;
+  sourceMessageId?: string;
+  inherited?: boolean;
 }
 export interface Run {
   id: string;
@@ -134,13 +144,19 @@ export interface Approval {
 }
 export interface Artifact {
   id: string;
-  runId: string;
+  runId?: string;
+  sessionId?: string;
   workspaceId: string;
   name: string;
-  path: string;
+  path?: string;
   mediaType: string;
   size: number;
   createdAt: string;
+  source?: string;
+  sourceMessageId?: string;
+  sourceArtifactId?: string;
+  rootArtifactId?: string;
+  parentArtifactId?: string;
   before?: string;
   after?: string;
 }

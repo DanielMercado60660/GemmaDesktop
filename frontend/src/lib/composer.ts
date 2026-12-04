@@ -17,6 +17,7 @@ export interface Submission extends ComposerSelection, ComposerDraft {
   id: number;
   agentId?: string;
   model?: string;
+  skillId?: string;
   draftRevision?: number;
   verificationContract?: VerificationContract;
 }
@@ -289,6 +290,7 @@ export function createComposerStore(
       options: {
         agentId?: string;
         model?: string;
+        skillId?: string;
         verificationContract?: VerificationContract;
       } = {},
     ): Submission | undefined {
@@ -391,6 +393,7 @@ export interface ComposerAPI {
     attachments: string[];
     agentId?: string;
     model?: string;
+    skillId?: string;
     draftRevision?: number;
     draftSessionId?: string;
     verificationContract?: VerificationContract;
@@ -422,6 +425,7 @@ export async function submitDraft(
     attachments: [...submission.attachments],
     agentId: submission.agentId,
     model: submission.model,
+    ...(submission.skillId ? { skillId: submission.skillId } : {}),
     ...(submission.verificationContract
       ? { verificationContract: submission.verificationContract }
       : {}),

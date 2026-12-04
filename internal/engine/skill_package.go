@@ -29,6 +29,31 @@ func packageDigest(files map[string][]byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+// ReviseSkillText freezes an edited SKILL.md alongside the original pinned
+// resources. The parent's package and instruction bytes remain immutable.
+func ReviseSkillText(markdown []byte, parent SkillPackage) (SkillPackage, error) {
+	if !skillText(markdown) {
+		return SkillPackage{}, errors.New("SKILL.md must contain valid text")
+	}
+	meta, _, err := skill.ParseBytes(markdown)
+	if err != nil {
+		return SkillPackage{}, err
+	}
+	if parent.Name != "" && parent.Name != meta.Name {
+		return SkillPackage{}, errors.New("a revision must keep the base skill name")
+	}
+	files := make(map[string][]byte, len(parent.Files)+1)
+	for path, data := range parent.Files {
+		files[path] = data
+	}
+	files["SKILL.md"] = append([]byte(nil), markdown...)
+	p := SkillPackage{Version: 1, Name: meta.Name, Description: meta.Description, Files: files}
+	p.Digest = packageDigest(files)
+	p.ID = p.Digest
+	return p, ValidateSkillPackages([]SkillPackage{p})
+}
+
 func SnapshotSkill(path string) (SkillPackage, error) {
 	source, err := loadSkills([]string{path})
 	if err != nil {

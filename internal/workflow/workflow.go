@@ -659,6 +659,10 @@ func nodeRequest(base engine.Request, n Node, resolve AgentResolver) (engine.Req
 		if specific.Tools != nil {
 			base.Tools = specific.Tools
 		}
+		if specific.HarnessMechanisms.ToolSet != "" {
+			base.Tools = base.HarnessMechanisms.Focus(base.Tools)
+			base.HarnessMechanisms.ToolSet = specific.HarnessMechanisms.ToolSet
+		}
 		if specific.Skills != nil {
 			base.Skills = specific.Skills
 		}

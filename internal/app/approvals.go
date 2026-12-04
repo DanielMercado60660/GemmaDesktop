@@ -134,8 +134,12 @@ func (c *Core) approve(ctx context.Context, runID, tool string, args any, reason
 	}
 	select {
 	case <-ctx.Done():
-		d["status"] = "expired"
-		_ = c.Store.Put("approval", d)
+		_, _ = c.Store.Update("approval", id, func(current Doc) error {
+			if current["status"] == "pending" {
+				current["status"] = "expired"
+			}
+			return nil
+		})
 		return ctx.Err()
 	case allow := <-ch:
 		if runID != "" {
@@ -158,34 +162,41 @@ func (c *Core) respondApproval(id string, allow bool) (any, error) {
 }
 
 func (c *Core) respondApprovalScoped(id string, allow bool, scope string) (any, error) {
+	return c.respondApprovalAs(id, allow, scope, "")
+}
+
+func (c *Core) respondApprovalAs(id string, allow bool, scope, responder string) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.approvals[id]
 	if ch == nil {
 		return nil, errors.New("This approval is no longer pending")
 	}
-	d, e := c.Store.Get("approval", id)
+	var runID, scopeKey string
+	d, e := c.Store.Update("approval", id, func(approval Doc) error {
+		if approval["status"] != "pending" {
+			return errors.New("This approval has already been answered")
+		}
+		runID = store.String(approval, "runId")
+		var err error
+		scopeKey, err = validateApprovalScope(runID, store.String(approval, "tool"), approval["arguments"], allow, scope)
+		if err != nil {
+			return err
+		}
+		approval["status"] = "denied"
+		if allow {
+			approval["status"] = "approved"
+		}
+		if scopeKey != "" {
+			approval["grantedScope"] = scopeKey
+		}
+		if responder != "" {
+			approval["resolvedBy"] = responder
+		}
+		approval["resolvedAt"] = store.Now()
+		return nil
+	})
 	if e != nil {
-		return nil, e
-	}
-	if d["status"] != "pending" {
-		return nil, errors.New("This approval has already been answered")
-	}
-	runID := store.String(d, "runId")
-	scopeKey, e := validateApprovalScope(runID, store.String(d, "tool"), d["arguments"], allow, scope)
-	if e != nil {
-		return nil, e
-	}
-	if allow {
-		d["status"] = "approved"
-	} else {
-		d["status"] = "denied"
-	}
-	if scopeKey != "" {
-		d["grantedScope"] = scopeKey
-	}
-	d["resolvedAt"] = store.Now()
-	if e = c.Store.Put("approval", d); e != nil {
 		return nil, e
 	}
 	if scopeKey != "" {

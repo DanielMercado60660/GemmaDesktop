@@ -117,6 +117,10 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
+	if err = s.initializeMemory(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("prepare workspace memory: %w", err)
+	}
 	if err = os.Chmod(path, 0600); err != nil {
 		db.Close()
 		return nil, err

@@ -50,6 +50,7 @@ type File struct {
 	Size       int64     `json:"size"`
 	ModifiedAt time.Time `json:"modifiedAt"`
 	Executable bool      `json:"executable,omitempty"`
+	Mode       uint32    `json:"-"`
 }
 type Change struct {
 	Path       string `json:"path"`
@@ -58,6 +59,7 @@ type Change struct {
 	BeforeHash string `json:"beforeHash"`
 	AfterHash  string `json:"afterHash"`
 	Created    bool   `json:"created"`
+	BeforeMode uint32 `json:"-"`
 }
 type Match struct {
 	Path string `json:"path"`
@@ -88,6 +90,19 @@ func Open(dir string) (*Workspace, error) {
 }
 func (w *Workspace) Close() error { return w.root.Close() }
 func Hash(b []byte) string        { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+// RootIdentity names the directory opened by this workspace handle, even if
+// another directory is later moved onto the same path.
+func (w *Workspace) RootIdentity() (string, error) {
+	info, err := w.root.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
+	}
+	return "", errors.New("Workspace directory identity is unavailable")
+}
 
 // Clean never accepts an absolute path or parent traversal, even if cleaning would keep it inside.
 func Clean(name string, writing bool) (string, error) {
@@ -215,7 +230,7 @@ func (w *Workspace) ReadLimit(name string, limit int) (File, error) {
 		return File{}, ErrBinary
 	}
 	clean, _ := Clean(name, false)
-	return File{Path: clean, Content: string(b), Hash: Hash(b), Size: int64(len(b)), ModifiedAt: info.ModTime(), Executable: info.Mode()&0111 != 0}, nil
+	return File{Path: clean, Content: string(b), Hash: Hash(b), Size: int64(len(b)), ModifiedAt: info.ModTime(), Executable: info.Mode()&0111 != 0, Mode: uint32(info.Mode())}, nil
 }
 
 func (w *Workspace) List(name string) ([]Entry, error) {

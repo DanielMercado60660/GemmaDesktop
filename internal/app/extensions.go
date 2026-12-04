@@ -71,6 +71,9 @@ func (x *extensions) Call(ctx context.Context, method string, p Doc) (any, error
 				return nil, err
 			}
 			defer release()
+			if err := c.requireSettledWorkspaceRestore(str(p, "workspaceId")); err != nil {
+				return nil, err
+			}
 			change, e := w.Write(str(p, "path"), str(p, "content"), str(p, "expectedHash"))
 			if e != nil {
 				return nil, e

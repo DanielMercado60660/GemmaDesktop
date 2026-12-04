@@ -11,6 +11,7 @@ import {
 import type { MCPServer } from "../types";
 import { useConfirmation } from "../components/Confirmation";
 import MCPSignIn from "../components/MCPSignIn";
+import SkillDrafts from "../components/SkillDrafts";
 import {
   Button,
   Modal,
@@ -377,6 +378,7 @@ export function SkillsPage({ state, action }: PageProps) {
           </Button>
         </div>
       </form>
+      <SkillDrafts skills={state.skills} action={action} />
       {state.skills.length ? (
         <div className="card-grid">
           {state.skills.map((s) => (
